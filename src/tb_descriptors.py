@@ -862,3 +862,81 @@ def letb_interlayer_descriptors_array(lattice_vectors, disp,atomic_basis, di, dj
     #df = pd.DataFrame(output)
     # key = d,theta_12, theta_21
     return output
+
+
+def get_letb_hopping_descriptors(atoms, cutoff=6.0):
+    """
+    Build combined LETB descriptors (intralayer + interlayer) from an Atoms object.
+
+    Pair order is all intralayer pairs (same order as ``letb_intralayer_descriptors``)
+    followed by all interlayer pairs (same order as ``letb_interlayer_descriptors``).
+    Pass the returned ``descriptors`` to :func:`blg_model_builder.tb_models.get_letb_hoppings`.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        Structure with a ``mol-id`` array for layer indexing.
+    cutoff : float
+        Neighbor cutoff in Å (default 6).
+
+    Returns
+    -------
+    descriptors : dict
+        ``{"intra": (t01, t02, t03, distances), "inter": ndarray (n_inter, 3)}``
+        where ``inter`` columns are ``[d, theta_12, theta_21]``.
+        Optional ``pair_mask`` may be attached by the DataLoader to restrict
+        predicted hoppings to DFT-aligned pairs without changing shell assignment.
+    pairs : tuple
+        ``(pair_i, pair_j, pair_v)`` with shape ``(n_intra + n_inter,)`` /
+        ``(n_intra + n_inter, 3)``, matching hopping evaluation order.
+    """
+    cutoff = float(cutoff)
+    cell = np.asarray(atoms.get_cell(), dtype=float)
+    pos = np.asarray(atoms.positions, dtype=float)
+
+    intra_dsc, i_intra, j_intra, di_intra, dj_intra = letb_intralayer_descriptors(
+        atoms, cutoff=cutoff
+    )
+    disp_intra = (
+        np.asarray(di_intra)[:, np.newaxis] * cell[0]
+        + np.asarray(dj_intra)[:, np.newaxis] * cell[1]
+        + pos[np.asarray(j_intra)]
+        - pos[np.asarray(i_intra)]
+    )
+
+    inter_out, i_inter, j_inter, di_inter, dj_inter = letb_interlayer_descriptors(
+        atoms, cutoff=cutoff
+    )
+    inter_arr = np.column_stack(
+        [
+            np.asarray(inter_out["d"], dtype=float),
+            np.asarray(inter_out["theta_12"], dtype=float),
+            np.asarray(inter_out["theta_21"], dtype=float),
+        ]
+    )
+    # Rebuild interlayer displacements from (di, dj) so pair_v matches descriptor rows
+    # (letb_interlayer_descriptors filters get_disp("all") to interlayer only).
+    disp_inter = (
+        np.asarray(di_inter)[:, np.newaxis] * cell[0]
+        + np.asarray(dj_inter)[:, np.newaxis] * cell[1]
+        + pos[np.asarray(j_inter)]
+        - pos[np.asarray(i_inter)]
+    )
+
+    pair_i = np.concatenate(
+        [np.asarray(i_intra, dtype=np.int64), np.asarray(i_inter, dtype=np.int64)]
+    )
+    pair_j = np.concatenate(
+        [np.asarray(j_intra, dtype=np.int64), np.asarray(j_inter, dtype=np.int64)]
+    )
+    pair_v = np.vstack(
+        [np.asarray(disp_intra, dtype=float), np.asarray(disp_inter, dtype=float)]
+    )
+
+    descriptors = {
+        "intra": intra_dsc,
+        "inter": inter_arr,
+        "n_intra": int(len(intra_dsc[3])),
+        "n_inter": int(inter_arr.shape[0]),
+    }
+    return descriptors, (pair_i, pair_j, pair_v)

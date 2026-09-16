@@ -14,6 +14,7 @@ TersoffLammpsCalculator
 KolmogorovCrespiLammpsCalculator
 DRIPLammpsCalculator
 TersoffKCLammpsCalculator        (hybrid/overlay Tersoff + KC Full)
+ReboKCLammpsCalculator           (hybrid/overlay REBO + KC Full)
 TersoffDRIPLammpsCalculator      (hybrid/overlay Tersoff + DRIP)
 PODLammpsCalculator
 PODD3LammpsCalculator            (hybrid/overlay POD + dispersion/d3 DFT-D3)
@@ -50,7 +51,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from time import time
 
 import numpy as np
@@ -288,6 +289,172 @@ def _write_lammps_structure(
         )
 
 
+# Fitted REBO C–C scalars (same subset as twisted-graphene fit_intralayer.py).
+REBO_FIT_KEYS: Tuple[str, ...] = (
+    "Q_CC",
+    "alpha_CC",
+    "A_CC",
+    "BIJc_CC1",
+    "BIJc_CC2",
+    "Beta_CC1",
+    "Beta_CC2",
+)
+
+_DEFAULT_REBO_TEMPLATE = (
+    Path(__file__).resolve().parents[1]
+    / "uncertainty_quantification"
+    / "potentials"
+    / "rebo_kc"
+    / "CH.rebo"
+)
+
+
+def _read_rebo_fit_params(path: str | Path) -> List[float]:
+    """Read the 7 fitted REBO C–C scalars from a ``CH.rebo``-style file."""
+    path = Path(path)
+    found: Dict[str, float] = {}
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            for key in REBO_FIT_KEYS:
+                if key in line:
+                    tok = line.split()[0]
+                    found[key] = float(tok)
+                    break
+            if len(found) == len(REBO_FIT_KEYS):
+                break
+    missing = [k for k in REBO_FIT_KEYS if k not in found]
+    if missing:
+        raise ValueError(f"REBO template {path} missing keys: {missing}")
+    return [found[k] for k in REBO_FIT_KEYS]
+
+
+# Fixed-width REBO fit lines so in-place file patches keep byte offsets stable.
+_REBO_VALUE_WIDTH = 28
+
+
+def _format_rebo_param_line(value: float, key: str) -> str:
+    """Return a fixed-length REBO parameter line (including trailing newline)."""
+    body = f"{float(value):.15g}".ljust(_REBO_VALUE_WIDTH) + key
+    return body + "\n"
+
+
+def _rebo_fit_line_indices(lines: Sequence[str]) -> Dict[str, int]:
+    """Map each :data:`REBO_FIT_KEYS` entry to its first matching line index."""
+    indices: Dict[str, int] = {}
+    for i, line in enumerate(lines):
+        for key in REBO_FIT_KEYS:
+            if key in indices:
+                continue
+            if key in line:
+                indices[key] = i
+                break
+        if len(indices) == len(REBO_FIT_KEYS):
+            break
+    missing = [k for k in REBO_FIT_KEYS if k not in indices]
+    if missing:
+        raise ValueError(f"REBO template missing keys: {missing}")
+    return indices
+
+
+def _prepare_rebo_working_lines(
+    template_lines: Sequence[str],
+    params,
+) -> Tuple[List[str], Dict[str, int]]:
+    """Copy template lines and replace only the fitted C–C parameter lines."""
+    p = list(params)
+    if len(p) != len(REBO_FIT_KEYS):
+        raise ValueError(
+            f"REBO params: expected {len(REBO_FIT_KEYS)} values, got {len(p)}"
+        )
+    lines = list(template_lines)
+    indices = _rebo_fit_line_indices(lines)
+    for key, val in zip(REBO_FIT_KEYS, p):
+        lines[indices[key]] = _format_rebo_param_line(val, key)
+    return lines, indices
+
+
+def _rebo_param_byte_offsets(
+    lines: Sequence[str],
+    indices: Dict[str, int],
+) -> Dict[str, Tuple[int, int]]:
+    """Byte offset and length for each fitted REBO line in a joined file."""
+    offsets: Dict[str, Tuple[int, int]] = {}
+    pos = 0
+    index_set = {indices[k]: k for k in REBO_FIT_KEYS}
+    for i, line in enumerate(lines):
+        raw = line.encode("utf-8")
+        if i in index_set:
+            key = index_set[i]
+            offsets[key] = (pos, len(raw))
+        pos += len(raw)
+    return offsets
+
+
+def _write_rebo_file(
+    path: str | Path,
+    params,
+    template_path: str | Path | None = None,
+    template_lines: Optional[List[str]] = None,
+) -> None:
+    """Write a REBO potential file with updated C–C fit scalars.
+
+    Only the seven fitted parameter lines are changed; all other template
+    lines (including spline tables) are copied unchanged.
+    """
+    if template_lines is None:
+        tmpl = Path(template_path or _DEFAULT_REBO_TEMPLATE)
+        if not tmpl.is_file():
+            raise FileNotFoundError(f"REBO template not found: {tmpl}")
+        with open(tmpl, "r", encoding="utf-8", errors="replace") as fh:
+            template_lines = fh.readlines()
+    lines, _indices = _prepare_rebo_working_lines(template_lines, params)
+    Path(path).write_text("".join(lines), encoding="utf-8")
+
+
+def _patch_rebo_fit_params_in_place(
+    path: str | Path,
+    params,
+    byte_offsets: Dict[str, Tuple[int, int]],
+) -> None:
+    """Overwrite only the fitted REBO parameter lines in an existing file."""
+    p = list(params)
+    if len(p) != len(REBO_FIT_KEYS):
+        raise ValueError(
+            f"REBO params: expected {len(REBO_FIT_KEYS)} values, got {len(p)}"
+        )
+    path = Path(path)
+    with open(path, "r+b") as fh:
+        for key, val in zip(REBO_FIT_KEYS, p):
+            start, length = byte_offsets[key]
+            raw = _format_rebo_param_line(val, key).encode("utf-8")
+            if len(raw) != length:
+                raise RuntimeError(
+                    f"REBO in-place patch length mismatch for {key}: "
+                    f"wrote {len(raw)} bytes, expected {length}"
+                )
+            fh.seek(start)
+            fh.write(raw)
+
+
+def tag_bilayer_rebo_types(atoms):
+    """Assign LAMMPS types 1/2 and mol-ids by z midplane (bottom/top)."""
+    out = atoms.copy()
+    pos = np.asarray(out.get_positions(wrap=False), dtype=float)
+    z = pos[:, 2]
+    mid = 0.5 * (float(z.min()) + float(z.max()))
+    top = z > mid
+    mol = np.ones(len(out), dtype=np.int32)
+    mol[top] = 2
+    types = np.ones(len(out), dtype=np.int32)
+    types[top] = 2
+    out.set_array("mol-id", mol)
+    out.set_array("type", types)
+    masses = np.full(len(out), 12.01, dtype=float)
+    masses[top] = 12.02
+    out.set_masses(masses)
+    return out
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  LAMMPS array helpers (gather / scatter)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -462,6 +629,10 @@ class LammpsCalculatorBase:
         """Optional explicit LAMMPS atom-type element order for structure files."""
         return None
 
+    def _prepare_atoms_for_structure_file(self, atoms):
+        """Return atoms (possibly copied/tagged) before writing a LAMMPS data file."""
+        return atoms
+
     # ── Geometry helpers ───────────────────────────────────────────────────────
 
     def _boundary_str(self, atoms) -> str:
@@ -485,11 +656,12 @@ class LammpsCalculatorBase:
         """Full LAMMPS setup: clear, read structure file, configure potential."""
         lmp = self._get_lmp()
         struct_path = os.path.join(self._tmpdir, "structure.lmp")
+        atoms_w = self._prepare_atoms_for_structure_file(atoms)
         _write_lammps_structure(
-            struct_path, atoms,
+            struct_path, atoms_w,
             atom_style=self._atom_style(),
             layer_tags=getattr(self, "_layer_tags", None),
-            specorder=self._structure_specorder(atoms),
+            specorder=self._structure_specorder(atoms_w),
         )
         lmp.command("clear")
         lmp.command("units metal")
@@ -582,12 +754,13 @@ class LammpsCalculatorBase:
         files: List[str] = []
         for i, atoms in enumerate(atoms_list):
             p = os.path.join(batch_dir, f"config_{i:05d}.lmp")
+            atoms_w = self._prepare_atoms_for_structure_file(atoms)
             _write_lammps_structure(
                 p,
-                atoms,
+                atoms_w,
                 atom_style=atom_style,
                 layer_tags=layer_tags,
-                specorder=self._structure_specorder(atoms),
+                specorder=self._structure_specorder(atoms_w),
             )
             files.append(p)
         self._batch_files = files
@@ -815,7 +988,10 @@ class LammpsCalculatorBase:
                     f"norm max"
                 )
             else:
-                lmp.command("min_modify norm max")
+                # Cap CG line-search step. Default dmax=0.1 Å is large enough that
+                # hybrid Tersoff+(DRIP|KC) bilayers can collapse layers into the
+                # covalent cutoff in a few dozen steps on twisted cells.
+                lmp.command("min_modify norm max dmax 0.05")
             lmp.command(f"minimize {etol} {ftol} {maxiter} {maxeval}")
             # Close dump/log *before* run 0 so the post-min force eval does not
             # append another (sorted) snapshot or prolong I/O teardown.
@@ -1221,6 +1397,214 @@ class TersoffKCLammpsCalculator(LammpsCalculatorBase):
 
     def get_parameters(self):
         return list(self._tersoff_params), list(self._kc_params), self._shift
+
+
+class ReboKCLammpsCalculator(LammpsCalculatorBase):
+    """Hybrid REBO + KC Full bilayer potential (``hybrid/overlay``).
+
+    Matches ``full_kc_scripts`` / ``rebo_kc_relax``::
+
+        pair_style hybrid/overlay kolmogorov/crespi/full {cutoff} 0 rebo
+
+    Fitted parameter layout (when flattened for ``fit_model``)::
+
+        [KC (8), REBO C–C (7), energy shift E0 (1)]
+
+    REBO scalars follow :data:`REBO_FIT_KEYS` (same subset used in the
+    twisted-graphene REBO fit).  Structure files use two atom types (bottom /
+    top by z midplane) with molecule IDs for KC.
+    """
+
+    N_KC_PARAMS = 8
+    N_REBO_PARAMS = len(REBO_FIT_KEYS)  # 7
+    N_FITTED_PARAMS = N_KC_PARAMS + N_REBO_PARAMS  # 15 physical (+ optional shift)
+
+    def __init__(
+        self,
+        rebo_params,
+        kc_params,
+        kc_cutoff: float = 10.0,
+        kc_tap_flag: int = 0,
+        elements: Optional[List[str]] = None,
+        shift: float = 0.0,
+        rebo_template: Optional[str | Path] = None,
+    ) -> None:
+        super().__init__()
+        self._elements = list(elements or ["C"])
+        self._rebo_params = list(rebo_params)
+        if len(self._rebo_params) != self.N_REBO_PARAMS:
+            raise ValueError(
+                f"ReboKCLammpsCalculator: expected {self.N_REBO_PARAMS} REBO "
+                f"params, got {len(self._rebo_params)}"
+            )
+        self._kc_params = list(kc_params)
+        if len(self._kc_params) not in (self.N_KC_PARAMS, self.N_KC_PARAMS + 1):
+            raise ValueError(
+                f"ReboKCLammpsCalculator: expected {self.N_KC_PARAMS} KC "
+                f"params, got {len(self._kc_params)}"
+            )
+        self._kc_cutoff = float(kc_cutoff)
+        self._kc_tap_flag = int(kc_tap_flag)
+        self._shift = float(shift)
+        self._shift_per_atom = True  # E0 is eV/atom cohesive reference offset
+        self._rebo_template = Path(rebo_template or _DEFAULT_REBO_TEMPLATE)
+        if not self._rebo_template.is_file():
+            raise FileNotFoundError(f"REBO template not found: {self._rebo_template}")
+        with open(self._rebo_template, "r", encoding="utf-8", errors="replace") as fh:
+            self._rebo_template_lines = fh.readlines()
+        # Working REBO file: full template written once, then only fit lines patched.
+        self._rebo_path = os.path.join(self._tmpdir, "CH.rebo")
+        self._kc_path = os.path.join(self._tmpdir, "kc.KC")
+        lines, indices = _prepare_rebo_working_lines(
+            self._rebo_template_lines, self._rebo_params,
+        )
+        Path(self._rebo_path).write_text("".join(lines), encoding="utf-8")
+        self._rebo_byte_offsets = _rebo_param_byte_offsets(lines, indices)
+        self._phys_params_id: Optional[tuple] = None
+        self._cached_raw_energies: Optional[np.ndarray] = None
+        self._cached_forces: Optional[list] = None
+        self._write_potential_files(self._tmpdir)
+
+    def _atom_style(self) -> str:
+        return "full"
+
+    def _prepare_atoms_for_structure_file(self, atoms):
+        return tag_bilayer_rebo_types(atoms)
+
+    def _neigh_modify_command(self) -> str:
+        return "neigh_modify delay 0 every 1 check yes one 10000 page 2000000"
+
+    def _phys_key(self) -> tuple:
+        return (
+            tuple(float(v) for v in self._kc_params),
+            tuple(float(v) for v in self._rebo_params),
+            float(self._kc_cutoff),
+            int(self._kc_tap_flag),
+        )
+
+    def _write_potential_files(self, tmp_dir: str) -> None:
+        """Update KC file and patch REBO fit lines (not the full spline tables)."""
+        # REBO: in-place patch of the 7 fitted C–C lines only.
+        _patch_rebo_fit_params_in_place(
+            self._rebo_path,
+            self._rebo_params,
+            self._rebo_byte_offsets,
+        )
+        # KC: tiny file — rewrite the single parameter line.
+        _write_kc_file(
+            self._kc_path,
+            self._kc_params,
+            self._elements,
+            self._kc_cutoff,
+        )
+
+    def _pair_style_commands(self, tmp_dir: str) -> List[str]:
+        # Two atom types (both carbon) from tag_bilayer_rebo_types.
+        return [
+            f"pair_style hybrid/overlay kolmogorov/crespi/full "
+            f"{self._kc_cutoff:g} {self._kc_tap_flag} rebo",
+            f"pair_coeff * * rebo {self._rebo_path} C C",
+            f"pair_coeff * * kolmogorov/crespi/full {self._kc_path} C C",
+        ]
+
+    def set_parameters(
+        self,
+        rebo_params=None,
+        kc_params=None,
+        shift: float = None,
+        params=None,
+    ) -> None:
+        """Update REBO / KC / shift and refresh potential files on disk.
+
+        Accepts either keyword vectors or a flat ``params`` list::
+
+            [KC (8), REBO (7), shift?]
+
+        Every call that sets physical REBO/KC parameters rewrites those
+        parameter lines in the potential files (REBO: in-place line patch;
+        KC: rewrite the short param file) so LAMMPS always sees the current
+        values.
+        """
+        if params is not None:
+            p = list(params)
+            n_kc = self.N_KC_PARAMS
+            n_r = self.N_REBO_PARAMS
+            n_phys = n_kc + n_r
+            if len(p) == n_phys + 1:
+                self._shift = float(p[-1])
+                p = p[:n_phys]
+            elif len(p) != n_phys:
+                raise ValueError(
+                    f"ReboKC flat params: expected {n_phys} or {n_phys + 1}, got {len(p)}"
+                )
+            kc_params = p[:n_kc]
+            rebo_params = p[n_kc:n_phys]
+        phys_updated = False
+        if rebo_params is not None:
+            self._rebo_params = list(rebo_params)
+            phys_updated = True
+        if kc_params is not None:
+            self._kc_params = list(kc_params)
+            phys_updated = True
+        if shift is not None:
+            self._shift = float(shift)
+        if phys_updated:
+            # Always refresh potential files when physical params are set.
+            self._write_potential_files(self._tmpdir)
+            self._last_cell = None
+            self._cached_raw_energies = None
+            self._cached_forces = None
+            self._phys_params_id = None
+        return
+
+    def evaluate_batch(self, atoms_list=None, params=None):
+        """Batch energies/forces; reuse LAMMPS results when only ``E0`` changes."""
+        if params is not None:
+            self.set_parameters(params=params)
+        key = self._phys_key()
+        if atoms_list is None:
+            atoms_list = self._batch_atoms
+        if (
+            self._cached_raw_energies is not None
+            and self._phys_params_id == key
+            and atoms_list is self._batch_atoms
+        ):
+            n_atoms = np.array([len(a) for a in atoms_list], dtype=float)
+            energies = self._cached_raw_energies + self._shift * n_atoms
+            return energies, self._cached_forces
+
+        # Temporarily zero the shift so the base batch returns raw PE.
+        shift_save = self._shift
+        self._shift = 0.0
+        try:
+            energies, forces_list = super().evaluate_batch(atoms_list=atoms_list)
+        finally:
+            self._shift = shift_save
+
+        self._phys_params_id = key
+        self._cached_raw_energies = np.asarray(energies, dtype=float).copy()
+        self._cached_forces = forces_list
+        n_atoms = np.array([len(a) for a in atoms_list], dtype=float)
+        return self._cached_raw_energies + self._shift * n_atoms, forces_list
+
+    def calculate(self, atoms=None):
+        """ASE-style single-structure evaluation with per-atom ``E0``."""
+        if atoms is None:
+            raise ValueError("atoms required")
+        # Use base setup/run but apply per-atom shift.
+        shift_save = self._shift
+        self._shift = 0.0
+        try:
+            out = super().calculate(atoms)
+        finally:
+            self._shift = shift_save
+        out = dict(out)
+        out["energy"] = float(out["energy"]) + shift_save * len(atoms)
+        self.results = out
+        return out
+
+    def get_parameters(self):
+        return list(self._kc_params), list(self._rebo_params), self._shift
 
 
 class TersoffDRIPLammpsCalculator(LammpsCalculatorBase):

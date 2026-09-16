@@ -509,6 +509,7 @@ from blg_model_builder.lammps_interface import (  # noqa: E402
     KolmogorovCrespiLammpsCalculator,
     DRIPLammpsCalculator,
     TersoffKCLammpsCalculator,
+    ReboKCLammpsCalculator,
     TersoffDRIPLammpsCalculator,
     PODLammpsCalculator,
     PODD3LammpsCalculator,
@@ -528,6 +529,7 @@ TersoffASECalculator                 = TersoffLammpsCalculator
 KolmogorovCrespiASECalculator        = KolmogorovCrespiLammpsCalculator
 DRIPASECalculator                    = DRIPLammpsCalculator
 TersoffKolmogorovCrespiASECalculator = TersoffKCLammpsCalculator
+ReboKolmogorovCrespiASECalculator    = ReboKCLammpsCalculator
 TersoffDRIPASECalculator             = TersoffDRIPLammpsCalculator
 PODASECalculator                     = PODLammpsCalculator
 TETB_PODASECalculator                = TETB_PODLammpsCalculator

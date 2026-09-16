@@ -169,6 +169,25 @@ class LETBIntralayerModel(TBModelBase):
         return fn(descriptors, params)
 
 
+class LETBHoppingModel(TBModelBase):
+    """Combined LETB intralayer + interlayer hopping (20 parameters)."""
+
+    base_name = "LETB"
+    fit_kind = "generic"
+    # Intra shells use relatively tight ranges; interlayer Fang–Kaxiras params can be large.
+    param_bound = 1e4
+
+    def cache_basename(self) -> str:
+        return "LETB_best_fit_params"
+
+    def evaluate(self, descriptors, params) -> np.ndarray:
+        return get_letb_hoppings(descriptors, params)
+
+    def descriptors(self, atoms, **kwargs):
+        from blg_model_builder.tb_descriptors import get_letb_hopping_descriptors
+        return get_letb_hopping_descriptors(atoms, **kwargs)
+
+
 def create_tb_model(model_name: str, hyperparameters: Optional[Dict[str, Any]] = None) -> TBModelBase:
     """Factory: build a TB model instance from a model name string."""
     from blg_model_builder.model_registry import make_hyperparams, resolve_model_spec
@@ -355,6 +374,57 @@ def letb_interlayer(descriptors,parameters,grad=False):
     hoppings += v3 * (np.cos(3 * theta12) + np.cos(3 * theta21))
     hoppings += v6 * (np.cos(6 * theta12) + np.cos(6 * theta21))
 
+    return hoppings
+
+
+LETB_N_PARAMS = 20  # t01(2) + t02(4) + t03(4) + interlayer(10)
+
+
+def get_letb_hoppings(descriptors, parameters):
+    """
+    Evaluate the full LETB hopping model (intralayer shells + interlayer).
+
+    Parameters
+    ----------
+    descriptors : dict
+        Output of ``get_letb_hopping_descriptors`` (optionally with ``pair_mask``).
+        Required keys: ``intra`` (tuple for :func:`letb_intralayer`),
+        ``inter`` (ndarray ``(n_inter, 3)`` or interlayer dict for
+        :func:`letb_interlayer`).
+    parameters : ndarray, shape (20,)
+        ``[t01 (2), t02 (4), t03 (4), interlayer (10)]``.
+
+    Returns
+    -------
+    hoppings : ndarray, shape (n_pairs,)
+        Intralayer hoppings followed by interlayer hoppings.  If
+        ``descriptors["pair_mask"]`` is present, only masked entries are returned
+        (same convention as ACSF DataLoader alignment).
+    """
+    params = np.asarray(parameters, dtype=float).ravel()
+    if params.size != LETB_N_PARAMS:
+        raise ValueError(
+            f"LETB expects {LETB_N_PARAMS} parameters "
+            f"(t01=2, t02=4, t03=4, inter=10); got {params.size}."
+        )
+    if not isinstance(descriptors, dict):
+        raise TypeError(
+            "get_letb_hoppings expects a descriptors dict from "
+            "get_letb_hopping_descriptors"
+        )
+
+    hop_intra = np.asarray(letb_intralayer(descriptors["intra"], params[:10]), dtype=float)
+    hop_inter = np.asarray(letb_interlayer(descriptors["inter"], params[10:]), dtype=float)
+    hoppings = np.concatenate([hop_intra.ravel(), hop_inter.ravel()])
+
+    pair_mask = descriptors.get("pair_mask")
+    if pair_mask is not None:
+        pair_mask = np.asarray(pair_mask, dtype=bool).ravel()
+        if pair_mask.size != hoppings.size:
+            raise ValueError(
+                f"LETB pair_mask length {pair_mask.size} != hoppings length {hoppings.size}"
+            )
+        hoppings = hoppings[pair_mask]
     return hoppings
 
 def get_unique_set(array):
@@ -703,6 +773,18 @@ def _register_tb_models() -> None:
         load_data_name=lambda n, hp: "LETB_intralayer",
         tb_factory=lambda hp: LETBIntralayerModel(hp),
         description="LETB intralayer hopping (nn_val 1/2/3)",
+    ))
+    register(ModelSpec(
+        name="LETB",
+        kind="hopping",
+        fit_kind="generic",
+        match=lambda n: n == "LETB" or n.startswith("LETB_hoppings"),
+        parse_name=lambda n: ("LETB", {}),
+        make_hyperparams=lambda hp: dict(hp),
+        cache_basename=lambda n, hp: "LETB_best_fit_params",
+        load_data_name=lambda n, hp: "LETB",
+        tb_factory=lambda hp: LETBHoppingModel(hp),
+        description="Combined LETB intralayer + interlayer hopping",
     ))
 
 

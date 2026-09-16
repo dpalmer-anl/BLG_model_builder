@@ -22,17 +22,23 @@ from blg_model_builder.geom_tools import *
 eV_per_hartree = 27.2114
 ang_per_bohr = 0.529
 TEST_SIZE = 0.2
-np.random.seed(42) #need to be consistent for train/test split
+DEFAULT_DATA_SPLIT_SEED = 42
+np.random.seed(DEFAULT_DATA_SPLIT_SEED)  # legacy global seed; train/test uses RandomState
 
 # ---------------------------------------------------------------------------
 # Train/test split utility
 # ---------------------------------------------------------------------------
 
-def train_test_split(xdata, ydata):
+def train_test_split(xdata, ydata, seed=None):
     """Split xdata and ydata into train/test using a single random split.
 
     Uses one canonical split so that xdata[k][i] and ydata[k][i] stay aligned
     across all keys (essential when forces must match structures).
+
+    Parameters
+    ----------
+    seed : int or None
+        RNG seed for the split. ``None`` uses :data:`DEFAULT_DATA_SPLIT_SEED` (42).
     """
     xdata_train, xdata_test = {}, {}
     ydata_train, ydata_test = {}, {}
@@ -50,8 +56,10 @@ def train_test_split(xdata, ydata):
                 "All keys must have the same length for aligned train/test split."
             )
 
+    split_seed = DEFAULT_DATA_SPLIT_SEED if seed is None else int(seed)
+    rng = np.random.RandomState(split_seed)
     n_select = int(n_total * TEST_SIZE)
-    selected = np.random.choice(n_total, size=n_select, replace=False)
+    selected = rng.choice(n_total, size=n_select, replace=False)
     not_selected = np.setdiff1d(np.arange(n_total), selected)
 
     for xkey in xdata_keys:
@@ -476,6 +484,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
         ``acsf_use_envelope`` (or ``use_envelope``). For ``TETB_POD``, use
         ``tb_M`` / ``tb_W`` (same fallbacks as above) for ACSF hopping descriptors;
         POD radial/angular counts use ``pod_M`` / ``pod_W`` (see ``get_MCMC_inputs``).
+        Optional ``data_split_seed`` (int, default 42) controls the train/test split.
 
     Returns
     -------
@@ -483,12 +492,15 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
         Dicts with keys ``"hoppings"`` and/or ``"energy"`` and ``"forces"``.
     """
     xdata, ydata = {}, {}
+    _split_seed = int(kwargs.pop("data_split_seed", DEFAULT_DATA_SPLIT_SEED))
 
     # ----- Tight-binding hopping data -----
     if model_name == "MK":
         hopping_data = load_hopping_data(hopping_type="all")
         xdata["hopping"], ydata["hopping"] = _concat_hopping_data(hopping_data)
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(
+            xdata, ydata, seed=_split_seed
+        )
 
     elif model_name.startswith("ACSF_hoppings_sk"):
         # SK variant: SK physics is baked into the descriptors via
@@ -525,7 +537,9 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             xdata["hopping_dist"].append(dist)
             ydata["hopping"].append(y_row[mask])
 
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(
+            xdata, ydata, seed=_split_seed
+        )
 
     elif model_name.startswith("ACSF_hoppings"):
         hopping_data = load_hopping_data(hopping_type="all")
@@ -561,7 +575,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             xdata["hopping_disp"].append(pv[mask])
             ydata["hopping"].append(y_row[mask])
 
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name == "LETB_interlayer":
         hopping_data = load_hopping_data(hopping_type="interlayer")
@@ -585,7 +599,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             )
             xdata["hopping"] = np.vstack((xdata["hopping"], dsc))
             ydata["hopping"] = np.concatenate((ydata["hopping"], hopping_data["hopping"][k]))
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name.startswith("LETB_intralayer"):
         if nn_val is None:
@@ -616,7 +630,41 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             else:
                 xdata["hopping"] = np.vstack((xdata["hopping"], dsc))
             ydata["hopping"] = np.append(ydata["hopping"], hopping_data["hopping"][k][ix])
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
+
+    elif model_name == "LETB" or model_name.startswith("LETB_hoppings"):
+        # Combined LETB (intra + inter), ACSF-style: descriptors from atoms, list of blocks.
+        hopping_data = load_hopping_data(hopping_type="all")
+        r_cut = float(kwargs.get("letb_cutoff", kwargs.get("r_cut", 6.0)))
+        xdata["hopping"] = []
+        xdata["hopping_dist"] = []
+        ydata["hopping"] = []
+        for k, atoms in enumerate(hopping_data["atoms"]):
+            dsc, (pair_i, pair_j, pair_v) = get_letb_hopping_descriptors(
+                atoms, cutoff=r_cut
+            )
+            y_row, mask = _ydata_hopping_aligned_to_acsf_order(
+                atoms,
+                pair_i,
+                pair_j,
+                pair_v,
+                hopping_data["i"][k],
+                hopping_data["j"][k],
+                hopping_data["di"][k],
+                hopping_data["dj"][k],
+                hopping_data["hopping"][k],
+            )
+            pv = np.asarray(pair_v, dtype=float)
+            dist = np.linalg.norm(pv[mask], axis=1)
+            dsc_masked = dict(dsc)
+            dsc_masked["pair_mask"] = np.asarray(mask, dtype=bool)
+            xdata["hopping"].append(dsc_masked)
+            xdata["hopping_dist"].append(dist)
+            ydata["hopping"].append(y_row[mask])
+
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(
+            xdata, ydata, seed=_split_seed
+        )
 
     # ----- Energy data -----
     elif model_name.startswith("PODD3_energy") or model_name.startswith("POD_energy"):
@@ -633,7 +681,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
         natoms_list = [len(atoms) for atoms in atoms_list]
         ydata["energy"] = energies
         ydata["forces"] = forces
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name.startswith("Allegro_energy"):
         inter_atoms, inter_E, inter_F = load_energy_data(
@@ -642,7 +690,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
         xdata["energy"] = inter_atoms
         ydata["energy"] = inter_E
         ydata["forces"] = [np.asarray(inter_F[i]) for i in range(len(inter_atoms))]
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name in ("Kolmogorov_Crespi", "DRIP"):
         atoms_list, energies, forces = load_energy_data("interlayer", supercells, level_of_theory=level_of_theory)
@@ -656,7 +704,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             ydata_train = ydata["energy"]
             ydata_test = ydata["energy"]
         else:
-            xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+            xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name == "Tersoff+Kolmogorov_Crespi" or model_name == "Tersoff+DRIP":
         inter_atoms, inter_E, inter_F = load_energy_data("interlayer", 2,level_of_theory=level_of_theory)
@@ -680,14 +728,24 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             ydata_train = ydata["energy"]
             ydata_test = ydata["energy"]
         else:
-            xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+            xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
+
+    elif model_name == "REBO+Kolmogorov_Crespi":
+        # Same interlayer energy set as POD_energy (default supercells=1, rVV10).
+        inter_atoms, inter_E, inter_F = load_energy_data(
+            "interlayer", supercells, level_of_theory=level_of_theory,
+        )
+        xdata["energy"] = inter_atoms
+        ydata["energy"] = inter_E
+        ydata["forces"] = [np.asarray(inter_F[i]) for i in range(len(inter_atoms))]
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name == "Tersoff":
         atoms_list, energies, forces = load_energy_data("intralayer", supercells, level_of_theory=level_of_theory)
         xdata["energy"] = atoms_list
         ydata["energy"] = energies
         ydata["forces"] = forces
-        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata)
+        xdata_train, xdata_test, ydata_train, ydata_test = train_test_split(xdata, ydata, seed=_split_seed)
 
     elif model_name.startswith("TETB_POD"):
         # Hopping (pair samples / structures) and energy (interlayer configs) come
@@ -730,7 +788,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
             xdata_hop["hopping_dist"].append(dist)
             ydata_hop["hopping"].append(y_row[mask])
         xdata_train_h, xdata_test_h, ydata_train_h, ydata_test_h = train_test_split(
-            xdata_hop, ydata_hop
+            xdata_hop, ydata_hop, seed=_split_seed
         )
 
         inter_atoms, inter_E, inter_F = load_energy_data(
@@ -741,7 +799,7 @@ def load_data_for_model(model_name, supercells=1, nn_val=None, level_of_theory="
         ydata_e["energy"] = inter_E
         ydata_e["forces"] = [np.asarray(inter_F[i]) for i in range(len(inter_atoms))]
         xdata_train_e, xdata_test_e, ydata_train_e, ydata_test_e = train_test_split(
-            xdata_e, ydata_e
+            xdata_e, ydata_e, seed=_split_seed
         )
 
         xdata = {**xdata_hop, **xdata_e}

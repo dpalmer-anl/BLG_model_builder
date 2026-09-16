@@ -78,6 +78,11 @@ def main() -> None:
                         help="Required for LETB_intralayer models (1, 2, or 3).")
     parser.add_argument("--level-of-theory", type=str, default="rVV10",
                         dest="level_of_theory")
+    parser.add_argument(
+        "--skip-diagnostics",
+        action="store_true",
+        help="Skip matplotlib diagnostic plots after fitting.",
+    )
     parser.add_argument("--POD-index", type=int, default=None, dest="pod_index",
                         help="Select a POD descriptor by row index in the tightened search CSV.")
     parser.add_argument("--allegro-checkpoint", type=str, default=None,
@@ -109,6 +114,7 @@ def main() -> None:
         if args.nn_val is not None:
             kw["nn_val"] = args.nn_val
         kw["level_of_theory"] = args.level_of_theory
+        kw["skip_diagnostics"] = True  # CLI fitting never needs interactive plots
         kw.update(cli_hyperparams)
 
         model_name = expand_ensemble_model_name(raw_name, args, kw)

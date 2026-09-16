@@ -15,6 +15,7 @@ from blg_model_builder.lammps_interface import (
     KolmogorovCrespiLammpsCalculator,
     DRIPLammpsCalculator,
     TersoffKCLammpsCalculator,
+    ReboKCLammpsCalculator,
     TersoffDRIPLammpsCalculator,
     PODLammpsCalculator,
     PODD3LammpsCalculator,
@@ -38,6 +39,7 @@ import warnings
 import numpy as np
 import os
 import re
+from pathlib import Path
 import matplotlib.pyplot as plt
 
 # ``np.savez`` does not create parent directories and does not accept ``allow_pickle``
@@ -447,6 +449,53 @@ def build_and_register_uq_runtime_calculator(
         _register_uq_lammps_runtime(calc_obj, _set_tersoff_kc)
         return
 
+    if model_name == "REBO+Kolmogorov_Crespi":
+        _nkc = ReboKCLammpsCalculator.N_KC_PARAMS
+        _nr = ReboKCLammpsCalculator.N_REBO_PARAMS
+        _n_phys = _nkc + _nr
+        p = _load_energy_params_npz(
+            "REBO+Kolmogorov_Crespi_best_fit_params.npz"
+        )
+        if p is None:
+            from blg_model_builder.lammps_interface import _read_rebo_fit_params
+
+            kc_data = np.load(
+                f"{_BEST_FIT_PARAMS_SUBDIR}/Kolmogorov_Crespi_best_fit_params_estimate.npz"
+            )
+            rebo_est = f"{_BEST_FIT_PARAMS_SUBDIR}/REBO_best_fit_params_estimate.npz"
+            if os.path.isfile(rebo_est):
+                rebo_p0 = np.asarray(np.load(rebo_est)["params"][:_nr], dtype=float)
+            else:
+                rebo_p0 = np.asarray(_read_rebo_fit_params(
+                    os.path.join(
+                        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "uncertainty_quantification",
+                        "potentials",
+                        "rebo_kc",
+                        "CH.rebo",
+                    )
+                ), dtype=float)
+            p = np.concatenate([kc_data["params"][:_nkc], rebo_p0, [0.0]])
+        elif p.size == _n_phys:
+            p = np.append(p, 0.0)
+        calc_obj = ReboKCLammpsCalculator(
+            rebo_params=p[_nkc:_n_phys].tolist(),
+            kc_params=p[:_nkc].tolist(),
+            elements=["C"],
+            shift=float(p[-1]),
+        )
+
+        def _set_rebo_kc(params_flat):
+            pf = np.asarray(params_flat, dtype=np.float64)
+            calc_obj.set_parameters(
+                rebo_params=pf[_nkc:_n_phys].tolist(),
+                kc_params=pf[:_nkc].tolist(),
+                shift=float(pf[-1]),
+            )
+
+        _register_uq_lammps_runtime(calc_obj, _set_rebo_kc)
+        return
+
     if model_name.startswith("TETB_POD"):
         tb_hyperparams, pod_hyperparams, tetb_tag = (
             build_tetb_pod_hyperparams_from_data_kw(data_kw)
@@ -536,7 +585,8 @@ def build_and_register_uq_runtime_calculator(
     raise ValueError(
         f"calculator_only=True is not supported for model_name={model_name!r}. "
         "Use a UQ energy model (POD_energy*, PODD3_energy*, TETB_POD*, "
-        "Tersoff+DRIP, Tersoff+Kolmogorov_Crespi, Allegro_energy*)."
+        "Tersoff+DRIP, Tersoff+Kolmogorov_Crespi, REBO+Kolmogorov_Crespi, "
+        "Allegro_energy*)."
     )
 
 
@@ -668,6 +718,7 @@ def get_MCMC_inputs(model_name, calc_type="python", supercells=1,
 
     skip_diagnostics = bool(data_kw.pop("skip_diagnostics", False))
     calculator_only = bool(data_kw.pop("calculator_only", False))
+    continue_fit = bool(data_kw.pop("continue_fit", False))
     if calculator_only:
         build_and_register_uq_runtime_calculator(model_name, data_kw)
         empty: Dict[str, Any] = {}
@@ -734,8 +785,13 @@ def get_MCMC_inputs(model_name, calc_type="python", supercells=1,
         _acsf_M = int(data_kw.get("acsf_M", data_kw.get("M", 10)))
         _acsf_W = int(data_kw.get("acsf_W", data_kw.get("W", 3)))
         acsf_mw_tag = f"M_{_acsf_M}_W_{_acsf_W}"
+        _split_seed = int(data_kw.get("data_split_seed", 42))
+        _split_tag = (
+            "" if _split_seed == 42 else f"_splitseed_{_split_seed}"
+        )
         acsf_sk_npz = (
-            f"{_BEST_FIT_PARAMS_SUBDIR}/ACSF_hoppings_sk_{acsf_mw_tag}_best_fit_params.npz"
+            f"{_BEST_FIT_PARAMS_SUBDIR}/ACSF_hoppings_sk_{acsf_mw_tag}"
+            f"{_split_tag}_best_fit_params.npz"
         )
 
         def _sk_descriptor_width(x_hop_list):
@@ -991,6 +1047,58 @@ def get_MCMC_inputs(model_name, calc_type="python", supercells=1,
                 params=params["hopping"],
                 bounds=bounds["hopping"],
                 ypred_bestfit=ypred_bestfit["hopping"],
+            )
+
+    elif model_name == "LETB" or model_name.startswith("LETB_hoppings"):
+        calc["hopping"] = create_tb_model("LETB", data_kw)
+        letb_npz = f"{_BEST_FIT_PARAMS_SUBDIR}/LETB_best_fit_params.npz"
+        if os.path.exists(letb_npz):
+            data = np.load(letb_npz, allow_pickle=True)
+            params["hopping"] = data["params"]
+            bounds["hopping"] = data["bounds"]
+            ypred_bestfit["hopping"] = _cached_hopping_ypred_or_recompute(
+                data,
+                calc_fn=calc["hopping"],
+                x_train=xdata_train["hopping"],
+                y_train=ydata_train["hopping"],
+                params=params["hopping"],
+                model_label="LETB",
+            )
+        else:
+            # Seed from separately fit intra/inter LETB pieces when available.
+            p_parts = []
+            b_parts = []
+            for piece in (
+                "intralayer_LETB_NN_val_1_best_fit_params.npz",
+                "intralayer_LETB_NN_val_2_best_fit_params.npz",
+                "intralayer_LETB_NN_val_3_best_fit_params.npz",
+                "interlayer_LETB_best_fit_params.npz",
+            ):
+                piece_path = f"{_BEST_FIT_PARAMS_SUBDIR}/{piece}"
+                if not os.path.exists(piece_path):
+                    raise FileNotFoundError(
+                        f"LETB best-fit seed missing {piece_path}; "
+                        "fit component LETB models first or provide LETB_best_fit_params.npz"
+                    )
+                pdata = np.load(piece_path, allow_pickle=True)
+                p_parts.append(np.asarray(pdata["params"], dtype=float).ravel())
+                b_parts.append(np.asarray(pdata["bounds"], dtype=float))
+            p0 = np.concatenate(p_parts)
+            bounds["hopping"] = np.vstack(b_parts)
+            params["hopping"], ypred_bestfit["hopping"] = fit_model(
+                calc["hopping"],
+                xdata_train["hopping"],
+                ydata_train["hopping"],
+                p0,
+                yshift=0,
+                zero_shift_data=False,
+                bounds=bounds["hopping"],
+            )
+            np.savez(
+                letb_npz,
+                params=params["hopping"],
+                bounds=bounds["hopping"],
+                ypred_bestfit=np.array(ypred_bestfit["hopping"], dtype=object),
             )
             
     # ----- Energy data -----
@@ -1603,6 +1711,325 @@ def get_MCMC_inputs(model_name, calc_type="python", supercells=1,
                 for a in qmc_xdata["energy"]
             ]
             plt.scatter(qmc_layer_sep, (qmc_energy - np.min(qmc_energy)) / n_atoms - 0.021)
+            plt.show()
+
+    elif model_name == "REBO+Kolmogorov_Crespi":
+        # Parameter vector: [KC (8), REBO C–C (7), per-atom shift E0 (1)]
+        # Model energy = E_LAMMPS + E0 * N_atoms.
+        _nkc = ReboKCLammpsCalculator.N_KC_PARAMS
+        _nr = ReboKCLammpsCalculator.N_REBO_PARAMS
+        _n_phys = _nkc + _nr
+        cache_path = f"{_BEST_FIT_PARAMS_SUBDIR}/REBO+Kolmogorov_Crespi_best_fit_params.npz"
+        figures_dir = Path("figures")
+        figures_dir.mkdir(parents=True, exist_ok=True)
+
+        if os.path.exists(cache_path):
+            data = np.load(cache_path)
+            params["energy"] = np.asarray(data["params"], dtype=float)
+            bounds["energy"] = np.asarray(data["bounds"], dtype=float)
+            ypred_bestfit["energy"] = _energy_ypred_for_cache(data["ypred_bestfit"])
+            if len(params["energy"]) == _n_phys:
+                # Old cache without E0 — append a placeholder; re-init below if fitting.
+                params["energy"] = np.append(params["energy"], 0.0)
+                bounds["energy"] = np.vstack(
+                    [bounds["energy"], np.array([[-500.0, 500.0]])]
+                )
+        else:
+            from blg_model_builder.lammps_interface import (
+                _DEFAULT_REBO_TEMPLATE,
+                _read_rebo_fit_params,
+            )
+
+            kc_data = np.load(
+                f"{_BEST_FIT_PARAMS_SUBDIR}/Kolmogorov_Crespi_best_fit_params_estimate.npz"
+            )
+            rebo_est = f"{_BEST_FIT_PARAMS_SUBDIR}/REBO_best_fit_params_estimate.npz"
+            if os.path.isfile(rebo_est):
+                rebo_data = np.load(rebo_est)
+                rebo_p0 = np.asarray(rebo_data["params"][:_nr], dtype=float)
+                rebo_b0 = np.asarray(rebo_data["bounds"][:_nr], dtype=float)
+            else:
+                rebo_p0 = np.asarray(
+                    _read_rebo_fit_params(_DEFAULT_REBO_TEMPLATE), dtype=float
+                )
+                lo = np.minimum(0.1 * np.abs(rebo_p0), rebo_p0 - 0.5 * np.abs(rebo_p0))
+                hi = rebo_p0 + 5.0 * np.abs(rebo_p0)
+                lo = np.where(rebo_p0 > 0, np.maximum(lo, 1e-12), lo)
+                rebo_b0 = np.column_stack([lo, hi])
+            p0 = np.concatenate([kc_data["params"][:_nkc], rebo_p0])
+            b0 = np.vstack([kc_data["bounds"][:_nkc], rebo_b0])
+            # Placeholder E0; set from mean energy/atom match after a raw pass.
+            params["energy"] = np.append(p0, 0.0)
+            bounds["energy"] = np.vstack([b0, np.array([[-500.0, 500.0]])])
+
+        calc_obj = ReboKCLammpsCalculator(
+            rebo_params=params["energy"][_nkc:_n_phys].tolist(),
+            kc_params=params["energy"][:_nkc].tolist(),
+            elements=["C"],
+            shift=float(params["energy"][-1]),
+        )
+
+        def _set_rebo_kc(params_flat):
+            p = np.asarray(params_flat, dtype=np.float64)
+            calc_obj.set_parameters(
+                rebo_params=p[_nkc:_n_phys].tolist(),
+                kc_params=p[:_nkc].tolist(),
+                shift=float(p[-1]),
+            )
+
+        _register_uq_lammps_runtime(calc_obj, _set_rebo_kc)
+        calc["energy"] = _make_batch_evaluator(
+            calc_obj, xdata["energy"], set_params_fn=_set_rebo_kc,
+        )
+
+        _cache_exists = os.path.exists(cache_path)
+        _do_fit = (not _cache_exists) or continue_fit
+
+        if _do_fit:
+            import scipy.optimize
+            from blg_model_builder.model_fit import get_loss_fxn, get_prediction
+
+            if not _cache_exists:
+                # E0 so mean(E_model/N) matches mean(E_DFT/N) on the training set.
+                _set_rebo_kc(np.append(params["energy"][:-1], 0.0))
+                raw_E, _ = calc_obj.evaluate_batch()
+                raw_E = np.asarray(raw_E, dtype=float)
+                n_all = np.array([len(a) for a in xdata["energy"]], dtype=float)
+                y_train = np.asarray(ydata_train["energy"], dtype=float)
+                train_idx = _indices_in_full_batch(
+                    xdata_train["energy"], xdata["energy"]
+                )
+                n_train = n_all[train_idx]
+                e0_0 = float(
+                    np.mean(y_train / n_train) - np.mean(raw_E[train_idx] / n_train)
+                )
+                e0_lo = e0_0 - 50.0
+                e0_hi = e0_0 + 50.0
+                params["energy"][-1] = e0_0
+                bounds["energy"][-1] = np.array([e0_lo, e0_hi])
+                print(
+                    f"  initialized per-atom E0 = {e0_0:.6f} eV/atom "
+                    f"(bounds [{e0_lo:.3f}, {e0_hi:.3f}]) "
+                    f"so <E_DFT/N> = <E_REBO+KC/N> + E0",
+                    flush=True,
+                )
+            else:
+                e0_0 = float(params["energy"][-1])
+                e0_lo = e0_0 - 50.0
+                e0_hi = e0_0 + 50.0
+                bounds["energy"][-1] = np.array([e0_lo, e0_hi])
+                print(
+                    f"  continuing REBO+KC fit from checkpoint "
+                    f"{cache_path}  (E0={e0_0:.6f} eV/atom)",
+                    flush=True,
+                )
+
+            p_init = np.asarray(params["energy"], dtype=float).copy()
+            # Scale deviations relative to the *current* physical parameters
+            # (checkpoint or literature+E0 start).
+            phys0 = p_init[:-1].copy()
+            scale = np.maximum(np.abs(phys0), 1.0)
+            b_phys = np.asarray(bounds["energy"][:-1], dtype=float)
+            b_e0 = np.asarray(bounds["energy"][-1], dtype=float)
+            u_lo = (b_phys[:, 0] - phys0) / scale
+            u_hi = (b_phys[:, 1] - phys0) / scale
+            u_lo = np.minimum(u_lo, -1e-12)
+            u_hi = np.maximum(u_hi, 1e-12)
+            bounds_u = list(zip(u_lo.tolist(), u_hi.tolist())) + [
+                (float(b_e0[0]), float(b_e0[1]))
+            ]
+
+            loss_p = get_loss_fxn(
+                calc["energy"],
+                xdata_train["energy"],
+                ydata_train["energy"],
+                ydata_forces=None,
+                zero_shift_data=False,
+                w_e=1.0,
+                w_f=0.0,
+            )
+
+            def _pack(u, e0):
+                return np.concatenate(
+                    [phys0 + np.asarray(u, dtype=float) * scale, [float(e0)]]
+                )
+
+            _nfev = {"n": 0, "loss_calls": 0}
+
+            def loss_u(x):
+                _nfev["loss_calls"] += 1
+                u = np.asarray(x[:-1], dtype=float)
+                e0 = float(x[-1])
+                val = float(loss_p(_pack(u, e0)))
+                if _nfev["loss_calls"] % 5 == 0 or _nfev["loss_calls"] <= 3:
+                    print(
+                        f"  loss eval {_nfev['loss_calls']}: E0={e0:.6f}  "
+                        f"loss={val:.6g}",
+                        flush=True,
+                    )
+                return val
+
+            def _save_checkpoint(p_vec, *, note: str) -> None:
+                os.makedirs(_BEST_FIT_PARAMS_SUBDIR, exist_ok=True)
+                np.savez(
+                    cache_path,
+                    params=np.asarray(p_vec, dtype=float),
+                    bounds=bounds["energy"],
+                    ypred_bestfit=ypred_bestfit.get("energy", np.array([])),
+                    shift_per_atom=True,
+                    param_layout=np.array(
+                        ["KC(8)", "REBO_CC(7)", "E0_eV_per_atom"], dtype=object
+                    ),
+                    note=np.array(note, dtype=object),
+                )
+
+            if not _cache_exists:
+                print("stage 1: fit E0 only (phys fixed) …", flush=True)
+
+                def loss_e0_only(e0_arr):
+                    return loss_u(np.append(np.zeros(phys0.size), float(e0_arr[0])))
+
+                r0 = scipy.optimize.minimize(
+                    loss_e0_only,
+                    np.array([p_init[-1]]),
+                    method="L-BFGS-B",
+                    bounds=[(float(b_e0[0]), float(b_e0[1]))],
+                    options={"maxiter": 30, "ftol": 1e-14, "eps": 1e-5},
+                )
+                e0_start = float(r0.x[0])
+                print(
+                    f"  stage-1 E0 = {e0_start:.6f} eV/atom  "
+                    f"(success={r0.success}, nfev={r0.nfev})",
+                    flush=True,
+                )
+            else:
+                e0_start = float(p_init[-1])
+
+            print(
+                f"joint fit of {phys0.size + 1} scaled parameters "
+                f"(energies only; E0 per atom × N; maxiter=40)",
+                flush=True,
+            )
+            x0 = np.append(np.zeros(phys0.size, dtype=float), e0_start)
+            _nfev["n"] = 0
+
+            def _cb(xk):
+                _nfev["n"] += 1
+                u = np.asarray(xk[:-1], dtype=float)
+                e0 = float(xk[-1])
+                p_now = _pack(u, e0)
+                params["energy"] = p_now
+                _save_checkpoint(
+                    p_now,
+                    note=f"REBO+KC checkpoint after L-BFGS iter {_nfev['n']}",
+                )
+                print(
+                    f"  L-BFGS iter {_nfev['n']}: E0={e0:.6f}  "
+                    f"(checkpointed {cache_path})",
+                    flush=True,
+                )
+
+            result = scipy.optimize.minimize(
+                loss_u,
+                x0,
+                method="L-BFGS-B",
+                bounds=bounds_u,
+                callback=_cb,
+                options={"maxiter": 40, "ftol": 1e-12, "eps": 1e-4},
+            )
+            u_opt = np.asarray(result.x[:-1], dtype=float)
+            e0_opt = float(result.x[-1])
+            params["energy"] = _pack(u_opt, e0_opt)
+            print(
+                f"  L-BFGS-B success={result.success} nit={result.nit} "
+                f"nfev={result.nfev} message={result.message}",
+                flush=True,
+            )
+            print(f"  fitted E0 = {e0_opt:.6f} eV/atom", flush=True)
+            ypred_bestfit["energy"] = get_prediction(
+                calc["energy"], xdata_train["energy"], params["energy"]
+            )
+            ypred_bestfit["energy"] = _energy_ypred_for_cache(ypred_bestfit["energy"])
+            _save_checkpoint(
+                params["energy"],
+                note="REBO+KC best-fit after joint L-BFGS",
+            )
+            # Refresh ypred in the npz with actual predictions.
+            np.savez(
+                cache_path,
+                params=params["energy"],
+                bounds=bounds["energy"],
+                ypred_bestfit=ypred_bestfit["energy"],
+                shift_per_atom=True,
+                param_layout=np.array(
+                    ["KC(8)", "REBO_CC(7)", "E0_eV_per_atom"], dtype=object
+                ),
+                note=np.array("REBO+KC best-fit after joint L-BFGS", dtype=object),
+            )
+
+        # Parity plot: DFT vs REBO+KC (energy/atom and totals).
+        from blg_model_builder.model_fit import get_prediction as _get_prediction
+
+        _set_rebo_kc(params["energy"])
+        y_dft = np.asarray(ydata_train["energy"], dtype=float)
+        y_pred = np.asarray(
+            _energy_ypred_for_cache(
+                _get_prediction(
+                    calc["energy"], xdata_train["energy"], params["energy"]
+                )
+            ),
+            dtype=float,
+        )
+        ypred_bestfit["energy"] = y_pred
+        n_tr = np.array([len(a) for a in xdata_train["energy"]], dtype=float)
+        err_tot = y_pred - y_dft
+        err_pa = y_pred / n_tr - y_dft / n_tr
+        mae_tot = float(np.mean(np.abs(err_tot)))
+        mae_pa = float(np.mean(np.abs(err_pa)))
+        rmse_tot = float(np.sqrt(np.mean(err_tot ** 2)))
+        rmse_pa = float(np.sqrt(np.mean(err_pa ** 2)))
+        print(
+            f"  train MAE:  {mae_tot:.4g} eV  ({mae_pa:.4g} eV/atom)",
+            flush=True,
+        )
+        print(
+            f"  train RMSE: {rmse_tot:.4g} eV  ({rmse_pa:.4g} eV/atom)",
+            flush=True,
+        )
+        fig, axes = plt.subplots(1, 2, figsize=(10, 4.5))
+        ax = axes[0]
+        ax.scatter(y_dft / n_tr, y_pred / n_tr, s=12, alpha=0.6, edgecolors="none")
+        lims = [
+            min((y_dft / n_tr).min(), (y_pred / n_tr).min()),
+            max((y_dft / n_tr).max(), (y_pred / n_tr).max()),
+        ]
+        ax.plot(lims, lims, "k--", lw=1)
+        ax.set_xlabel("DFT energy (eV/atom)")
+        ax.set_ylabel("REBO+KC energy (eV/atom)")
+        ax.set_title(f"per-atom  MAE={mae_pa:.4g}  RMSE={rmse_pa:.4g} eV/atom")
+        ax.set_aspect("equal", adjustable="box")
+        ax = axes[1]
+        ax.scatter(y_dft, y_pred, s=12, alpha=0.6, edgecolors="none")
+        lims = [min(y_dft.min(), y_pred.min()), max(y_dft.max(), y_pred.max())]
+        ax.plot(lims, lims, "k--", lw=1)
+        ax.set_xlabel("DFT total energy (eV)")
+        ax.set_ylabel("REBO+KC total energy (eV)")
+        ax.set_title(f"total  MAE={mae_tot:.4g}  RMSE={rmse_tot:.4g} eV")
+        ax.set_aspect("equal", adjustable="box")
+        fig.suptitle("REBO+Kolmogorov_Crespi best-fit parity")
+        fig.tight_layout()
+        parity_path = figures_dir / "REBO+Kolmogorov_Crespi_energy_parity.png"
+        fig.savefig(parity_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        print(f"  wrote {parity_path}", flush=True)
+
+        if not skip_diagnostics:
+            layer_sep = [
+                np.abs(a.positions[0, 2] - a.positions[3, 2])
+                for a in xdata_train["energy"]
+            ]
+            plt.scatter(layer_sep, y_pred - np.min(y_pred))
+            plt.scatter(layer_sep, y_dft - np.min(y_dft))
             plt.show()
 
     elif model_name == "Tersoff":

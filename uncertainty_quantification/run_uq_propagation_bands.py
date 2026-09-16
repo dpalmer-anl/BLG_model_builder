@@ -12,8 +12,8 @@ For each selected LAMMPS model (``--models``) and twist angle
    ``run_uq_propagation_relaxation.py`` under ``--trajectory-dir``.
 2. Load an MCMC ensemble of ACSF hopping model parameters
    (``--tb-model``, ``--tb-temperature``).
-3. Pair each relaxed structure (sample *i*) with a **different** hopping
-   ensemble draw (shuffled by ``--seed``).
+3. Pair each relaxed structure ``*_sampleNNNN.traj`` with TB ensemble draw
+   ``NNNN`` (same sample index; TB ensemble shuffled by ``--seed``).
 4. Build the Bloch Hamiltonian at each k-point and diagonalize it with
    ``np.linalg.eigh``.
 5. Save eigenvalues and k-path metadata to an ``.npz`` file per sample.
@@ -23,8 +23,8 @@ Optional modes (see CLI)::
     --mean-structure   MIC-average last frames of all trajs; loop TB ensemble
     --mean-tb          mean hopping-parameter vector for every structure
     --k-mesh NX NY NZ  Gamma-centered mesh instead of K–Γ–M–K
-    --arpes-ky-path    ARPES line scan: ky = 1.5–1.65 Å⁻¹ (15 pts), kx = kz = 0
-                       (Cartesian k, not fractional BZ); saves |E−E_F| ≤ 2 eV
+    --arpes-ky-path    ARPES "cut V": kx=0, ky = 1.5 → 1.7 Å⁻¹ (Cartesian);
+                       saves |E−E_F| ≤ 2 eV bands + eigenvectors
     --save-eigenvectors  also store evecs for the Fermi-window bands
                        (25 below / 25 above E_F), compressed ``.npz``
 
@@ -181,7 +181,7 @@ def _shuffle_ensemble(ensemble: np.ndarray, seed: int) -> np.ndarray:
 # Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_TB_MODEL = "acsf_hoppings_M_10_W_6"
+DEFAULT_TB_MODEL = "acsf_hoppings_M_9_W_6"
 DEFAULT_TB_RCUT: float = 6.0
 DEFAULT_TWIST_ANGLE: float = 9.43
 DEFAULT_NK: int = 60
@@ -189,14 +189,28 @@ DEFAULT_N_BANDS_EACH_SIDE: int = 25
 DEFAULT_TRAJECTORY_DIR = "trajectories/relaxation"
 DEFAULT_OUTPUT_DIR = "bands/propagation"
 DEFAULT_ARPES_OUTPUT_DIR = "bands/arpes_band_gap"
-DEFAULT_ARPES_KY_MIN = 1.5
-DEFAULT_ARPES_KY_MAX = 1.65
-DEFAULT_ARPES_KY_NPTS = 15
+# Graphene primitive lattice constant used to place Cartesian K / K′.
+DEFAULT_ARPES_A_GRAPHENE = 2.46  # Å
+DEFAULT_ARPES_PATH_LENGTH = 0.5  # Å⁻¹
+DEFAULT_ARPES_KY_NPTS = 50
 DEFAULT_ARPES_ENERGY_WINDOW_EV = 2.0
+# "Cut V" of Li et al., Nat. Mater. 23, 1070 (2024): kx = 0 with ky through the
+# midpoint of the two layers' Dirac points.  In the relaxed (m,n)=(11,12)
+# supercell the moiré vector a1 lies along +x, which rotates the layers to
+# -31.437° / -28.563° and places their K corners at 88.563° / 91.437°.  The
+# +ky axis therefore bisects Kt and Kb, and kx = 0 is the cut that shows the
+# p1 / p2 remote-band splitting.
+#
+# Do NOT centre this cut on mid(K, K′) of the *ideal* unrotated graphene frame:
+# mid(K, K′) is a moiré reciprocal lattice vector of this supercell, i.e. it
+# folds onto moiré Γ, not onto a Dirac point (see _arpes_perp_KK_path_cart).
+DEFAULT_ARPES_KY_MIN = 1.5
+DEFAULT_ARPES_KY_MAX = 1.7
 
 # k-path nodes in reduced coordinates (hexagonal cell)
 # a1 = [a, 0, 0]  a2 = [a/2, a√3/2, 0]
 _K_NODE = [1 / 3, 2 / 3, 0.0]
+_KPRIME_NODE = [2 / 3, 1 / 3, 0.0]
 _M_NODE = [1 / 2, 0.0, 0.0]
 _GAMMA_NODE = [0.0, 0.0, 0.0]
 _SYM_PTS = [_K_NODE, _GAMMA_NODE, _M_NODE, _K_NODE]
@@ -326,7 +340,20 @@ def _discover_traj_files(
     )
     pattern = os.path.join(search_dir, "*_sample*.traj")
     files = sorted(glob.glob(pattern))
-    return files
+    # Drop FAIL markers; bands need a successful last frame.
+    return [f for f in files if "_FAIL" not in os.path.basename(f)]
+
+
+_SAMPLE_INDEX_RE = re.compile(r"_sample(\d+)\.traj$", re.IGNORECASE)
+
+
+def _sample_index_from_traj(path: str) -> int:
+    """Parse ``NNNN`` from ``…_sampleNNNN.traj`` (relaxation ensemble index)."""
+    name = os.path.basename(path)
+    m = _SAMPLE_INDEX_RE.search(name)
+    if m is None:
+        raise ValueError(f"cannot parse sample index from traj name: {name}")
+    return int(m.group(1))
 
 
 def _gamma_centered_kmesh(nx: int, ny: int, nz: int) -> np.ndarray:
@@ -338,16 +365,40 @@ def _gamma_centered_kmesh(nx: int, ny: int, nz: int) -> np.ndarray:
     return np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
 
 
+def _graphene_reciprocal_rows(a: float = DEFAULT_ARPES_A_GRAPHENE) -> np.ndarray:
+    """Reciprocal lattice rows (Å⁻¹) for graphene cell matching band-path comments."""
+    cell = np.array(
+        [
+            [a, 0.0, 0.0],
+            [a / 2.0, a * np.sqrt(3.0) / 2.0, 0.0],
+            [0.0, 0.0, 20.0],
+        ],
+        dtype=float,
+    )
+    return _get_recip_cell(cell.T)
+
+
+def graphene_K_Kprime_cart(a: float = DEFAULT_ARPES_A_GRAPHENE) -> Tuple[np.ndarray, np.ndarray]:
+    """Cartesian graphene K=[1/3,2/3,0] and K′=[2/3,1/3,0] in Å⁻¹."""
+    recip = _graphene_reciprocal_rows(a)
+    K = np.asarray(_K_NODE, dtype=float) @ recip
+    Kp = np.asarray(_KPRIME_NODE, dtype=float) @ recip
+    return K, Kp
+
+
 def _ky_line_path_cart(
     ky_min: float,
     ky_max: float,
     n_pts: int,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Line segment along *k_y* at ``k_x = k_z = 0`` in Cartesian reciprocal space.
+    ARPES "cut V": line segment along *k_y* at ``k_x = k_z = 0`` (Cartesian Å⁻¹).
 
-    Coordinates are absolute inverse Ångströms (Å⁻¹), **not** fractional BZ units.
-  """
+    This is the cut used by Li et al., Nat. Mater. 23, 1070 (2024) to resolve
+    the p1 / p2 remote bands: it runs along the bisector of the two layers'
+    Dirac points Kt and Kb, where the cones are degenerate and interlayer
+    hybridisation splits them.
+    """
     ky = np.linspace(float(ky_min), float(ky_max), int(n_pts), dtype=float)
     kvec_cart = np.zeros((int(n_pts), 3), dtype=float)
     kvec_cart[:, 1] = ky
@@ -356,6 +407,53 @@ def _ky_line_path_cart(
         k_dist[i] = k_dist[i - 1] + abs(float(ky[i] - ky[i - 1]))
     k_node = np.array([0.0, float(k_dist[-1])], dtype=float)
     return kvec_cart, k_dist, k_node
+
+
+def _arpes_perp_KK_path_cart(
+    *,
+    path_length: float = DEFAULT_ARPES_PATH_LENGTH,
+    n_pts: int = DEFAULT_ARPES_KY_NPTS,
+    a: float = DEFAULT_ARPES_A_GRAPHENE,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    ARPES cut perpendicular to graphene K→K′, centered at mid(K, K′).
+
+    .. warning::
+       Kept for reference only — **not** a valid ARPES cut for the relaxed
+       TBLG supercells produced by this workflow.  ``mid(K, K′)`` of the ideal
+       unrotated graphene frame equals ``10*b1_m + 10*b2_m`` for the
+       (m,n)=(11,12) θ=2.88° cell, i.e. it folds onto moiré Γ.  Cuts centred
+       there probe Γ rather than the Dirac cones, giving vanishing ARPES
+       intensity and a meaningless "gap".  Use :func:`_ky_line_path_cart`
+       (kx = 0, ky = 1.5 → 1.7 Å⁻¹) instead.
+
+    Returns
+    -------
+    kvec_cart : (n_pts, 3)
+        Cartesian k in Å⁻¹.
+    k_dist : (n_pts,)
+        Cumulative path length from the first point.
+    k_node : (2,)
+        Path endpoints in cumulative distance.
+    probe_mid : (3,)
+        Midpoint mid(K, K′) (gap probe location).
+    """
+    K, Kp = graphene_K_Kprime_cart(a)
+    mid = 0.5 * (K + Kp)
+    d = (Kp - K)[:2]
+    u_par = d / np.linalg.norm(d)
+    u_perp = np.array([-u_par[1], u_par[0]], dtype=float)
+    half = 0.5 * float(path_length)
+    start = mid[:2] - half * u_perp
+    end = mid[:2] + half * u_perp
+    xy = np.linspace(start, end, int(n_pts), dtype=float)
+    kvec_cart = np.zeros((int(n_pts), 3), dtype=float)
+    kvec_cart[:, :2] = xy
+    k_dist = np.zeros(int(n_pts), dtype=float)
+    for i in range(1, int(n_pts)):
+        k_dist[i] = k_dist[i - 1] + float(np.linalg.norm(xy[i] - xy[i - 1]))
+    k_node = np.array([0.0, float(k_dist[-1])], dtype=float)
+    return kvec_cart, k_dist, k_node, np.asarray(mid, dtype=float)
 
 
 def _pad_band_results(
@@ -703,9 +801,11 @@ def main() -> None:
         "--arpes-ky-path",
         action="store_true",
         help=(
-            "ARPES comparison path: ky from 1.5 to 1.65 Å⁻¹ in 15 equally spaced "
-            "points with kx = kz = 0 (Cartesian k in Å⁻¹, not fractional BZ). "
-            "Saves eigenvalues/eigenvectors within --energy-window-ev of E_F."
+            "ARPES comparison cut ('cut V'): kx=0, ky="
+            f"{DEFAULT_ARPES_KY_MIN:g}→{DEFAULT_ARPES_KY_MAX:g} Å⁻¹ with "
+            f"{DEFAULT_ARPES_KY_NPTS} points, i.e. along the bisector of the "
+            "two layers' Dirac points. Saves eigenvalues/eigenvectors "
+            "within --energy-window-ev of E_F."
         ),
     )
     p.add_argument(
@@ -730,6 +830,15 @@ def main() -> None:
         "--mean-tb",
         action="store_true",
         help="Use the mean hopping-parameter vector of the TB ensemble for every sample.",
+    )
+    p.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help=(
+            "Process at most this many traj↔TB pairs (sorted by sample index). "
+            "Only samples with an existing relaxation .traj are eligible."
+        ),
     )
     p.add_argument(
         "--save-eigenvectors",
@@ -841,21 +950,29 @@ def main() -> None:
     # -----------------------------------------------------------------------
     use_cartesian_k = False
     kvec_red: Optional[np.ndarray] = None
+    arpes_probe_mid: Optional[np.ndarray] = None
     if args.arpes_ky_path:
         kvec_cart_path, k_dist, k_node = _ky_line_path_cart(
             DEFAULT_ARPES_KY_MIN,
             DEFAULT_ARPES_KY_MAX,
             DEFAULT_ARPES_KY_NPTS,
         )
+        # Gap probe: midpoint of the cut, i.e. ky = 1.6 Å⁻¹ at kx = 0.
+        arpes_probe_mid = kvec_cart_path[len(kvec_cart_path) // 2].copy()
         use_cartesian_k = True
         sym_labels = [
-            rf"$k_y={DEFAULT_ARPES_KY_MIN:g}$",
-            rf"$k_y={DEFAULT_ARPES_KY_MAX:g}$",
+            rf"$k_y$={DEFAULT_ARPES_KY_MIN:g}",
+            rf"$k_y$={DEFAULT_ARPES_KY_MAX:g}",
         ]
         print(
-            f"\nARPES ky-path: kx = kz = 0, "
-            f"ky = {DEFAULT_ARPES_KY_MIN:g}–{DEFAULT_ARPES_KY_MAX:g} Å⁻¹ "
-            f"({DEFAULT_ARPES_KY_NPTS} points, Cartesian)",
+            f"\nARPES cut V: kx=0, ky={DEFAULT_ARPES_KY_MIN:g}→"
+            f"{DEFAULT_ARPES_KY_MAX:g} Å⁻¹, n={DEFAULT_ARPES_KY_NPTS} "
+            "(bisector of Kt and Kb)",
+            flush=True,
+        )
+        print(
+            f"  gap probe = ({arpes_probe_mid[0]:.6f}, "
+            f"{arpes_probe_mid[1]:.6f}, {arpes_probe_mid[2]:.6f}) Å⁻¹",
             flush=True,
         )
         print(
@@ -932,12 +1049,6 @@ def main() -> None:
 
         n_trajs = len(traj_files)
         n_tb = tb_ensemble.shape[0]
-        if n_tb < n_trajs and not args.mean_structure:
-            print(
-                f"  Warning: hopping ensemble has {n_tb} samples but {n_trajs} "
-                f"traj files found.  Hopping samples will be cycled.",
-                file=sys.stderr,
-            )
         print(
             f"  Found {n_trajs} trajectory file(s); "
             f"{n_tb} TB ensemble samples available.",
@@ -945,17 +1056,54 @@ def main() -> None:
         )
 
         mean_atoms = None
+        work_items: list[tuple[int, str | None]]
         if args.mean_structure:
             print("  Building mean relaxed structure over all traj files …", flush=True)
             mean_atoms = _mean_relaxed_structure(traj_files)
-            n_work = n_tb
+            # TB-only loop: sample index is the TB draw (no traj pairing).
+            work_items = [(i, None) for i in range(n_tb)]
+            if args.max_samples is not None:
+                work_items = work_items[: max(0, int(args.max_samples))]
             print(
                 f"  mean structure: {len(mean_atoms)} atoms; "
-                f"{n_work} TB ensemble band calculations",
+                f"{len(work_items)} TB ensemble band calculations"
+                + (
+                    f" (--max-samples={args.max_samples})"
+                    if args.max_samples is not None
+                    else ""
+                ),
                 flush=True,
             )
         else:
-            n_work = n_trajs
+            # Pair traj ``*_sampleNNNN.traj`` with TB draw NNNN (same index).
+            work_items = []
+            for traj_path in traj_files:
+                try:
+                    sidx = _sample_index_from_traj(traj_path)
+                except ValueError as exc:
+                    print(f"  Warning: {exc}  Skipping.", file=sys.stderr)
+                    continue
+                if sidx >= n_tb and not args.mean_tb:
+                    print(
+                        f"  Warning: traj sample {sidx:04d} has no matching TB "
+                        f"draw (n_tb={n_tb}); skipping {os.path.basename(traj_path)}.",
+                        file=sys.stderr,
+                    )
+                    continue
+                work_items.append((sidx, traj_path))
+            work_items.sort(key=lambda it: it[0])
+            if args.max_samples is not None:
+                work_items = work_items[: max(0, int(args.max_samples))]
+            print(
+                f"  Pairing {len(work_items)} traj(s) to matching TB sample indices"
+                + (
+                    f" (--max-samples={args.max_samples})"
+                    if args.max_samples is not None
+                    else ""
+                )
+                + ".",
+                flush=True,
+            )
 
         out_dir = os.path.join(
             args.output_dir,
@@ -966,6 +1114,7 @@ def main() -> None:
         )
         os.makedirs(out_dir, exist_ok=True)
 
+        n_work = len(work_items)
         saver = np.savez_compressed if (args.compressed or args.save_eigenvectors) else np.savez
 
         n_kpts_path = (
@@ -975,7 +1124,7 @@ def main() -> None:
         n_done = 0
         n_skipped = 0
 
-        for sample_idx in range(n_work):
+        for sample_idx, traj_path in work_items:
             npz_path = _bands_output_path(out_dir, sample_idx)
             existing = _existing_bands_npz(out_dir, sample_idx)
 
@@ -990,14 +1139,15 @@ def main() -> None:
             if args.mean_structure:
                 relaxed = mean_atoms
                 print(
-                    f"  sample {sample_idx:04d}/{n_work - 1}  mean_relax + TB[{sample_idx % n_tb}] …",
+                    f"  sample {sample_idx:04d}  mean_relax + TB[{sample_idx}] …",
                     end="  ",
                     flush=True,
                 )
             else:
-                traj_path = traj_files[sample_idx]
+                assert traj_path is not None
                 print(
-                    f"  sample {sample_idx:04d}/{n_work - 1}  traj={os.path.basename(traj_path)} …",
+                    f"  sample {sample_idx:04d}  traj={os.path.basename(traj_path)} "
+                    f"+ TB[{sample_idx}] …",
                     end="  ",
                     flush=True,
                 )
@@ -1014,7 +1164,7 @@ def main() -> None:
             if args.mean_tb:
                 tb_params = tb_params_mean
             else:
-                tb_params = tb_ensemble[sample_idx % n_tb]
+                tb_params = tb_ensemble[sample_idx]
 
             cell = np.array(relaxed.get_cell(), dtype=float)
             if use_cartesian_k:
@@ -1063,6 +1213,10 @@ def main() -> None:
                 mean_structure=np.bool_(bool(args.mean_structure)),
                 mean_tb=np.bool_(bool(args.mean_tb)),
                 arpes_ky_path=np.bool_(bool(args.arpes_ky_path)),
+                # Geometry needed by ARPES intensity (plot_arpes_tblg_band_gap).
+                positions=np.asarray(relaxed.get_positions(), dtype=np.float64),
+                cell=np.asarray(relaxed.get_cell(), dtype=np.float64),
+                sample_index=np.int64(sample_idx),
             )
             if sym_labels:
                 payload["sym_labels"] = np.array(sym_labels)
@@ -1078,6 +1232,11 @@ def main() -> None:
                 payload["n_bands_per_k"] = n_bands_per_k
             if evecs is not None:
                 payload["evecs"] = evecs
+            if arpes_probe_mid is not None:
+                payload["arpes_probe_k"] = np.asarray(arpes_probe_mid, dtype=np.float64)
+                payload["arpes_path"] = np.array(
+                    "perp_KK_mid", dtype=object
+                )
 
             saver(npz_path, **payload)
 

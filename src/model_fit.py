@@ -772,7 +772,7 @@ def get_loss_fxn(method,xdata,ydata,ydata_forces=None,zero_shift_data=False,w_e=
                     if not np.all(np.isfinite(fi)):
                         return 1e300
             loss = w_e * np.linalg.norm(ydata_scaled - ypred_scaled)
-            if ypred_forces is not None:
+            if ypred_forces is not None and ydata_forces is not None and w_f != 0:
                 for i in range(len(xdata)):
                     loss += w_f * np.linalg.norm(ypred_forces[i] - ydata_forces[i])
             return loss

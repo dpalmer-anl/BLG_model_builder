@@ -113,7 +113,7 @@ def detect_target_from_model_name(model_name: str) -> Optional[str]:
         return "hopping"
     if model_name.startswith("POD_energy") or model_name.startswith("Allegro_energy") or model_name in (
         "Tersoff", "DRIP", "Kolmogorov_Crespi",
-        "Tersoff+DRIP", "Tersoff+Kolmogorov_Crespi",
+        "Tersoff+DRIP", "Tersoff+Kolmogorov_Crespi", "REBO+Kolmogorov_Crespi",
     ):
         return "energy"
     return None

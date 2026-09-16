@@ -616,7 +616,8 @@ def log_probability(theta, x, y, T, model, weights,
 # --- sampler -----------------------------------------------------------------
 
 def get_MCMC_ensemble(x, y, T, model, weights, theta_best_fit,
-                      bounds, N_samples=None, step_size=None, pool=None):
+                      bounds, N_samples=None, step_size=None, pool=None,
+                      *, burnin=None, n_walkers_min=None):
     """Generate MCMC ensemble using emcee.
 
     Parameters are dicts keyed by ``"energy"`` and/or ``"hopping"``.
@@ -628,6 +629,15 @@ def get_MCMC_ensemble(x, y, T, model, weights, theta_best_fit,
         Each worker must have already been initialized (via the pool initializer
         or the MPI rank-startup block) so ``_log_prob_worker`` can run without
         any inter-process data transfer.
+    burnin : int, optional
+        Number of initial MCMC steps to discard.  Default
+        ``MCMC_DEFAULTS["burnin"]`` (1000), automatically capped to
+        ``nsteps // 2`` when ``nsteps`` is smaller than that default.
+        An explicit value is respected as long as ``0 <= burnin < nsteps``.
+    n_walkers_min : int, optional
+        Floor on the walker count.  Default ``MCMC_DEFAULTS["n_walkers_min"]``
+        (100).  Pass ``0`` (or any value ≤ ``2 * n_params``) to keep exactly
+        ``2 * n_params`` walkers.
 
     Returns
     -------
@@ -638,6 +648,10 @@ def get_MCMC_ensemble(x, y, T, model, weights, theta_best_fit,
         N_samples = MCMC_DEFAULTS["n_samples"]
     if step_size is None:
         step_size = MCMC_DEFAULTS["step_size"]
+    if n_walkers_min is None:
+        n_walkers_min = int(MCMC_DEFAULTS["n_walkers_min"])
+    else:
+        n_walkers_min = int(n_walkers_min)
 
     nwalkers = 0
     ndim = {}
@@ -647,7 +661,7 @@ def get_MCMC_ensemble(x, y, T, model, weights, theta_best_fit,
         nwalkers += nw
         ndim[key] = nd
 
-    nwalkers = max(nwalkers, MCMC_DEFAULTS["n_walkers_min"])
+    nwalkers = max(nwalkers, n_walkers_min)
     print("nwalkers =", nwalkers)
 
     if pool is None:
@@ -708,15 +722,25 @@ def get_MCMC_ensemble(x, y, T, model, weights, theta_best_fit,
     print("Mean acceptance fraction: {:.8f}".format(np.mean(acceptance_fraction)))
 
     default_burnin = int(MCMC_DEFAULTS["burnin"])
-    if nsteps <= default_burnin:
-        burnin = nsteps // 2
-        print(
-            f"  burnin={burnin} (capped from {default_burnin} because "
-            f"nsteps={nsteps})",
-            flush=True,
-        )
-    else:
+    if burnin is None:
         burnin = default_burnin
+        if nsteps <= burnin:
+            burnin = nsteps // 2
+            print(
+                f"  burnin={burnin} (capped from {default_burnin} because "
+                f"nsteps={nsteps})",
+                flush=True,
+            )
+    else:
+        burnin = int(burnin)
+        if burnin < 0:
+            raise ValueError(f"burnin must be >= 0, got {burnin}")
+        if burnin >= nsteps:
+            raise ValueError(
+                f"burnin={burnin} must be < nsteps={nsteps} so that "
+                "posterior samples remain after discard."
+            )
+        print(f"  burnin={burnin} (explicit)", flush=True)
 
     samples = sampler.get_chain(flat=True, discard=burnin)
     if samples.size == 0:
@@ -845,6 +869,40 @@ descriptor), e.g. ensemble directories under
             f"(default: {MCMC_DEFAULTS['n_samples']} from MCMC_DEFAULTS)."
         ),
     )
+    parser.add_argument(
+        "--burnin",
+        type=int,
+        default=None,
+        help=(
+            "Number of initial MCMC steps to discard when forming the ensemble "
+            f"(default: {MCMC_DEFAULTS['burnin']}, or nsteps//2 when nsteps is "
+            "smaller than that default). Pass an explicit value to override."
+        ),
+    )
+    parser.add_argument(
+        "--n-walkers-min",
+        type=int,
+        default=None,
+        dest="n_walkers_min",
+        help=(
+            "Minimum number of emcee walkers "
+            f"(default: {MCMC_DEFAULTS['n_walkers_min']}). "
+            "Walker count is otherwise 2 * n_params; pass 0 to keep exactly "
+            "2 * n_params with no floor."
+        ),
+    )
+    parser.add_argument(
+        "--data-split-seed",
+        type=int,
+        default=42,
+        dest="data_split_seed",
+        help=(
+            "RNG seed for the train/validation dataset split in DataLoader "
+            "(default: 42). Non-default seeds write ensembles under "
+            "ensembles/<model>/split_seed_<seed>/ and use a seed-tagged "
+            "best-fit cache so existing T-grid runs are not overwritten."
+        ),
+    )
     add_hyperparam_args(parser)
     args, _unknown = parser.parse_known_args()
     cli_hyperparams = collect_workflow_hyperparams(args, _unknown)
@@ -859,7 +917,11 @@ descriptor), e.g. ensemble directories under
 
     def _get_mcmc_kw():
         """Keyword dict for ``get_MCMC_inputs`` (shared by main process and pool workers)."""
-        kw = {"M": args.M, "W": args.W}
+        kw = {
+            "M": args.M,
+            "W": args.W,
+            "data_split_seed": int(args.data_split_seed),
+        }
         if args.pod_index is not None:
             pod_hp, pod_cutoff, pod_hash = _pod_hyperparams_from_search_index(args.pod_index)
             kw["pod_hyperparams"] = pod_hp
@@ -882,6 +944,8 @@ descriptor), e.g. ensemble directories under
     model_name = expand_ensemble_model_name(args.model_name, args, _mcmc_kw)
 
     Temperature_weight = float(args.beta)
+    data_split_seed = int(args.data_split_seed)
+    print(f"[EMCEE] data_split_seed={data_split_seed}", flush=True)
 
     if model_name == "DRIP" or model_name == "Tersoff+DRIP":
         sc = 2
@@ -987,12 +1051,22 @@ descriptor), e.g. ensemble directories under
             xdata_train, ydata_train, Temperature, calc, w0,
             params, bounds, N_samples=args.n_steps, step_size=step_size,
             pool=pool,
+            burnin=args.burnin,
+            n_walkers_min=args.n_walkers_min,
         )
         print(f"[timing] get_MCMC_ensemble: {time() - _t0:.2f}s", flush=True)
 
         # ── Checkpoint: save ensemble parameters immediately so Slurm timeout
         # cannot lose them.  Predictions are added (overwriting) once ready.
-        filename = f"ensembles/{model_name}/{model_name}_ensemble_T_{Temperature_weight}.pkl"
+        if data_split_seed != 42:
+            ensemble_dir = (
+                f"ensembles/{model_name}/split_seed_{data_split_seed}"
+            )
+        else:
+            ensemble_dir = f"ensembles/{model_name}"
+        filename = (
+            f"{ensemble_dir}/{model_name}_ensemble_T_{Temperature_weight}.pkl"
+        )
         os.makedirs(os.path.dirname(filename), exist_ok=True)
         _checkpoint = {
             "ensemble": ensemble_samples,
