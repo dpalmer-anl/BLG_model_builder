@@ -1,0 +1,14 @@
+Gap probe p = (1.277070, 0.737317, 0.000000) Å⁻¹
+Found 2 ARPES band NPZ(s) (streaming evecs as complex64)
+
+--theta set: writing per-θ intensity diagnostics only; gap-vs-twist summary requires processing all twist angles (omit --theta).
+
+============================================================
+ Config: POD_energy_POD_index_15_8bb97b2162397248  T0.1  ACSF_hoppings_sk_M_9_W_6_tbT0.25
+============================================================
+θ=2.88°  streaming n=2 …
+  streamed 2/2 samples
+θ=2.88°  n=2  gap = 528.75 ± 1.77 meV
+  mean-spectrum peaks: E1=-0.8325 eV  E2=-0.3025 eV  |Δ|=530.00 meV
+  wrote bands/arpes_band_gap/POD_energy_POD_index_15_8bb97b2162397248/T0.1/ACSF_hoppings_sk_M_9_W_6_tbT0.25/theta2.88deg/arpes_intensity_theta2.88deg.png
+  wrote bands/arpes_band_gap/POD_energy_POD_index_15_8bb97b2162397248/T0.1/ACSF_hoppings_sk_M_9_W_6_tbT0.25/theta2.88deg/arpes_bands_intensity_theta2.88deg.png

@@ -14,9 +14,14 @@ Compare TBLG band-structure uncertainty from three propagation modes:
 For each matching (model, T, TB model, twist angle) directory, loads all
 ``sampleNNNN.npz`` files, computes per-band mean ± std, and writes:
 
-* ``propagation_uncertainty_comparison.png`` — 3-panel band-structure comparison
+* ``propagation_uncertainty_mean_relax.png`` — mean geometry × TB ensemble
+* ``propagation_uncertainty_mean_tb.png`` — structure ensemble × mean TB
+* ``propagation_uncertainty_full.png`` — full structure × TB ensemble
 * ``propagation_uncertainty_bandwidth_histogram.png`` — overlaid histograms of
   occupied flat-band width (2 lowest of 4 bands nearest E_F, all k-points)
+
+Band figures have no titles; the x-axis shows only high-symmetry labels
+(no ``k-path``). Fonts match ``plot_tblg_bands.CSFONT``.
 
 Examples
 --------
@@ -65,7 +70,12 @@ PANEL_SPECS: Tuple[Tuple[str, str], ...] = (
     ("mean_tb", "(relaxation uncertainty, no TB model uncertainty)"),
     ("full", "(relaxation uncertainty, TB model uncertainty)"),
 )
-SUBPLOT_TITLE_FONT = {"fontname": CSFONT["fontname"], "size": 13}
+# Separate band-structure figure basename per propagation mode.
+PANEL_OUT_NAMES: Tuple[Tuple[str, str], ...] = (
+    ("mean_relax", "propagation_uncertainty_mean_relax.png"),
+    ("mean_tb", "propagation_uncertainty_mean_tb.png"),
+    ("full", "propagation_uncertainty_full.png"),
+)
 HISTOGRAM_COLORS = ("tab:blue", "tab:orange", "tab:green")
 HISTOGRAM_ALPHA = 0.45
 HISTOGRAM_BINS = 20
@@ -74,11 +84,7 @@ HISTOGRAM_LEGEND_LABELS = (
     "relaxation uncertainty,\nno TB model uncertainty",
     "relaxation uncertainty,\nTB model uncertainty",
 )
-
-
-def _wrap_panel_title(title: str) -> str:
-    """Break long panel titles at commas so they fit above each subplot."""
-    return title.replace(", ", ",\n")
+BAND_FIGSIZE = (6, 5)  # matches plot_tblg_bands single-panel figures
 
 
 def _resolve_path(path: Path) -> Path:
@@ -108,15 +114,13 @@ def plot_bands_on_ax(
     ax: plt.Axes,
     data: dict,
     *,
-    title: str,
     ylim: Tuple[float, float],
     band_color: str = "steelblue",
     mean_lw: float = 0.8,
     mean_alpha: float = 0.85,
     fill_alpha: float = 0.3,
-    show_xlabel: bool = True,
 ) -> None:
-    """Draw ensemble mean ± std band structure on *ax*."""
+    """Draw ensemble mean ± std band structure on *ax* (no title / no k-path label)."""
     evals_stack = data["evals_stack"]
     k_dist = data["k_dist"]
     k_node = data["k_node"]
@@ -156,10 +160,10 @@ def plot_bands_on_ax(
     ax.set_ylim(emin, emax)
     ax.set_xticks(k_node)
     ax.set_xticklabels(sym_labels, fontdict=CSFONT)
-    if show_xlabel:
-        ax.set_xlabel("k-path", fontdict=CSFONT)
+    ax.tick_params(axis="both", labelsize=CSFONT["size"])
     ax.set_ylabel("Energy (eV)", fontdict=CSFONT)
-    ax.set_title(_wrap_panel_title(title), fontdict=SUBPLOT_TITLE_FONT, pad=10)
+    ax.set_title("")
+    ax.set_xlabel("")
 
 
 def occupied_bandwidth_per_sample(data: dict, theta_deg: float) -> np.ndarray:
@@ -249,41 +253,41 @@ def load_ensemble_from_dir(leaf_dir: Path) -> Optional[dict]:
     return stack_ensemble(npz_files)
 
 
-def plot_uncertainty_comparison(
+def plot_uncertainty_comparison_separate(
     datasets: Sequence[Tuple[str, dict]],
     *,
-    suptitle: str,
-    out_path: Path,
+    out_dir: Path,
     ylim: Tuple[float, float] = DEFAULT_YLIM,
     dpi: int = DEFAULT_DPI,
     band_color: str = "steelblue",
     fill_alpha: float = 0.3,
-) -> None:
-    """Create a 1×3 subplot figure comparing the three propagation modes."""
-    fig, axes = plt.subplots(1, 3, figsize=(20, 5.5), sharey=True)
+) -> List[Path]:
+    """
+    Write one untitled band-structure figure per propagation mode.
 
-    for ax, (subtitle, data) in zip(axes, datasets):
+    Filenames follow :data:`PANEL_OUT_NAMES`. Returns the written paths.
+    """
+    if len(datasets) != len(PANEL_OUT_NAMES):
+        raise ValueError(
+            f"expected {len(PANEL_OUT_NAMES)} datasets, got {len(datasets)}"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: List[Path] = []
+    for (_subtitle, data), (_key, fname) in zip(datasets, PANEL_OUT_NAMES):
+        out_path = out_dir / fname
+        fig, ax = plt.subplots(figsize=BAND_FIGSIZE)
         plot_bands_on_ax(
             ax,
             data,
-            title=subtitle,
             ylim=ylim,
             band_color=band_color,
             fill_alpha=fill_alpha,
-            show_xlabel=True,
         )
-
-    fig.suptitle(
-        suptitle,
-        fontname=CSFONT["fontname"],
-        fontsize=CSFONT["size"],
-        y=0.98,
-    )
-    fig.subplots_adjust(wspace=0.35, top=0.78)
-    fig.tight_layout(rect=[0, 0, 1, 0.93])
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
+        fig.tight_layout()
+        fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
+        plt.close(fig)
+        written.append(out_path)
+    return written
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -435,18 +439,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             n_skipped += 1
             continue
 
-        suptitle = rf"$\theta = {theta_str}^\circ$"
         if output_root is not None:
             out_dir = output_root / rel
         else:
             out_dir = leaf
-        bands_out = out_dir / "propagation_uncertainty_comparison.png"
         hist_out = out_dir / "propagation_uncertainty_bandwidth_histogram.png"
 
-        plot_uncertainty_comparison(
+        band_outs = plot_uncertainty_comparison_separate(
             loaded,
-            suptitle=suptitle,
-            out_path=bands_out,
+            out_dir=out_dir,
             ylim=ylim,
             dpi=args.dpi,
             band_color=args.band_color,
@@ -454,7 +455,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         )
         plot_bandwidth_histogram(
             loaded,
-            suptitle=suptitle,
+            # Histogram keeps a small angle label; band figures are untitled.
+            suptitle=rf"$\theta = {theta_str}^\circ$",
             out_path=hist_out,
             theta_deg=float(theta) if theta is not None else float("nan"),
             dpi=args.dpi,
@@ -465,7 +467,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(
             f"  θ={theta_str}°  "
             f"n=({loaded[0][1]['n_loaded']}, {loaded[1][1]['n_loaded']}, {loaded[2][1]['n_loaded']})  "
-            f"→ {bands_out}\n"
+            f"→ {band_outs[0].name}, {band_outs[1].name}, {band_outs[2].name}\n"
             f"       → {hist_out}",
             flush=True,
         )

@@ -15,8 +15,8 @@ Plotting conventions match ``tests/test_acsf_band_structure.py``:
 * k-path: K → Γ → M → K (high-symmetry points from saved ``k_node`` /
   ``sym_labels`` arrays).
 * Vertical dashed lines at high-symmetry points.
-* Dashed red horizontal line at E = 0 (Fermi level, already subtracted).
 * Energy window defaults to ``--ylim -0.5 0.5`` eV (±0.5 eV around the Fermi level).
+  Model curves use blue with legend labels ``μ_pred`` / ``σ``; experiment is black.
 
 Output
 ------
@@ -36,6 +36,10 @@ written there:
 * ``flat_band_width_vs_twist_angle.png`` — mean ± std of the occupied
   flat-band energy spread (the two lowest flat bands), with ARPES data overlaid when
   ``data/arpes_data_tblg_band_width_Evolution_of_the_flat_band.csv`` is present.
+  Prints a twist-interpolated z-score
+  ``z = |μ_model − μ_expt| / √(σ_model² + σ_expt²)`` per in-range experimental θ
+  and ⟨z⟩ over those points, plus the sampled model−experiment difference
+  ``Δ = X_model − X_expt`` (mean±std per θ and ⟨Δ⟩ ± ⟨σ_Δ⟩ over θ).
 * ``flat_band_width_vs_twist_angle_samples.png`` — same occupied-band mean ± std with 10
   individual ensemble-sample curves overlaid (ARPES overlay included).
 * ``band_gaps_vs_twist_angle.png`` — mean ± std of valence and conduction
@@ -83,10 +87,14 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 
 CSFONT = {"fontname": "sans-serif", "size": 20}
+# Slightly smaller fonts for twist-summary plots with long y-labels
+# (Fermi velocity, magic-angle histogram, gaps, occupied flat-band width).
+SUMMARY_CSFONT = {"fontname": "sans-serif", "size": 14}
 LEGEND_FONTSIZE = 10
 plt.rcParams.update(
     {
@@ -103,10 +111,22 @@ plt.rcParams.update(
 HERE = Path(__file__).resolve().parent
 UQ_DIR = HERE.parent
 REPO_ROOT = UQ_DIR.parent
+
+from zscore_vs_experiment import (  # noqa: E402
+    asymmetric_sigma,
+    compute_zscores,
+    print_zscore_report,
+)
 DEFAULT_BANDS_DIR = UQ_DIR / "bands" / "propagation"
 DEFAULT_ARPES_BANDWIDTH_CSV = (
     REPO_ROOT / "data" / "arpes_data_tblg_band_width_Evolution_of_the_flat_band.csv"
 )
+MODEL_COLOR = "tab:blue"
+MODEL_COLOR_VAL = "#1f77b4"       # darker blue — valence gap
+MODEL_COLOR_COND = "#6baed6"      # lighter blue — conduction gap
+EXP_COLOR = "black"
+MU_PRED_LABEL = r"$\mu_{\mathrm{pred}}$"
+SIGMA_LABEL = r"$\sigma$"
 DEFAULT_YLIM = (-0.1, 0.1)   # eV — ±0.5 eV around the Fermi level (E = 0)
 GAP_EXAMPLE_YLIM = (-0.15, 0.15)  # eV — wider window for gap vs no-gap examples
 DEFAULT_DPI = 150
@@ -150,6 +170,23 @@ def parse_sample_index(path: Path) -> Optional[int]:
         return int(m.group(1))
     except ValueError:
         return None
+
+
+def _style_summary_axes(ax, *, xlabel: str, ylabel: str) -> None:
+    """Apply reduced fonts so long y-labels fit on twist-summary figures."""
+    ax.set_xlabel(xlabel, fontdict=SUMMARY_CSFONT)
+    ax.set_ylabel(ylabel, fontdict=SUMMARY_CSFONT)
+    ax.tick_params(axis="both", labelsize=SUMMARY_CSFONT["size"])
+    ax.xaxis.labelpad = 6
+    ax.yaxis.labelpad = 8
+
+
+def _savefig_summary(fig, out_path: Path, *, dpi: int) -> None:
+    """Save with extra padding so rotated y-labels are not clipped."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout(pad=1.2)
+    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight", pad_inches=0.30)
+    plt.close(fig)
 
 
 def scale_fermi_velocity(v: np.ndarray | float) -> np.ndarray | float:
@@ -277,11 +314,11 @@ def overlay_arpes_bandwidth(
         y,
         yerr=yerr,
         fmt="D-",
-        color="C2",
+        color=EXP_COLOR,
         ms=7,
         lw=1.8,
         capsize=4,
-        label="ARPES",
+        label="experiment",
         zorder=4,
     )
 
@@ -427,6 +464,10 @@ def stack_ensemble(npz_files: List[Path]) -> Optional[dict]:
         if d is None:
             n_failed += 1
             continue
+        if "evals" not in d:
+            print(f"  skip {f.name}: missing 'evals' key", file=sys.stderr)
+            n_failed += 1
+            continue
 
         ev = np.asarray(d["evals"], dtype=float)  # (n_kpts, n_bands)
         if ev.ndim != 2:
@@ -505,7 +546,7 @@ def plot_mean_bands(
     out_path: Path,
     ylim: Tuple[float, float] = DEFAULT_YLIM,
     dpi: int = DEFAULT_DPI,
-    band_color: str = "steelblue",
+    band_color: str = MODEL_COLOR,
     mean_lw: float = 0.8,
     mean_alpha: float = 0.85,
     fill_alpha: float = 0.3,
@@ -555,18 +596,28 @@ def plot_mean_bands(
 
     fig, ax = plt.subplots(figsize=(6, 5))
 
+    labeled_mean = False
+    labeled_sigma = False
     for b in range(n_bands):
         if not in_window[b]:
             continue
         mu = mean_bands[:, b]
         sig = std_bands[:, b]
+        mean_label = MU_PRED_LABEL if not labeled_mean else None
+        sigma_label = SIGMA_LABEL if not labeled_sigma else None
 
         if scatter:
-            ax.scatter(k_dist, mu, s=1.0, color=band_color,
-                       alpha=mean_alpha, linewidths=0, zorder=2)
+            ax.scatter(
+                k_dist, mu, s=1.0, color=band_color,
+                alpha=mean_alpha, linewidths=0, zorder=2, label=mean_label,
+            )
         else:
-            ax.plot(k_dist, mu, color=band_color,
-                    linewidth=mean_lw, alpha=mean_alpha, zorder=2)
+            ax.plot(
+                k_dist, mu, color=band_color,
+                linewidth=mean_lw, alpha=mean_alpha, zorder=2, label=mean_label,
+            )
+        if mean_label is not None:
+            labeled_mean = True
 
         ax.fill_between(
             k_dist,
@@ -576,11 +627,10 @@ def plot_mean_bands(
             alpha=fill_alpha,
             linewidth=0,
             zorder=1,
+            label=sigma_label,
         )
-
-    # Fermi level reference line
-    ax.axhline(0.0, color="red", linestyle="--", linewidth=0.9,
-               label="$E = 0$", zorder=3)
+        if sigma_label is not None:
+            labeled_sigma = True
 
     # High-symmetry point markers
     for xv in k_node:
@@ -592,6 +642,8 @@ def plot_mean_bands(
     ax.set_xticklabels(sym_labels, fontdict=CSFONT)
     ax.set_ylabel("Energy (eV)", fontdict=CSFONT)
     ax.set_title(title, fontdict=CSFONT)
+    if labeled_mean or labeled_sigma:
+        ax.legend(prop={"family": CSFONT["fontname"], "size": LEGEND_FONTSIZE})
 
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -989,32 +1041,43 @@ def plot_magic_angle_histogram(
     counts = counts_per_twist_angle(magic, plot_thetas)
 
     fig, ax = plt.subplots(figsize=(6.5, 4.5))
+    hist_color = "steelblue"
+    hist_alpha = 0.7
     ax.bar(
         plot_thetas,
         counts,
         width=width,
         align="center",
-        color="steelblue",
+        color=hist_color,
         edgecolor="black",
-        alpha=0.7,
+        alpha=hist_alpha,
         label="ensemble samples",
+    )
+    # Match the displayed bar fill (steelblue blended onto white at hist_alpha).
+    line_color = tuple(
+        c * hist_alpha + (1.0 - hist_alpha) for c in mcolors.to_rgb(hist_color)
     )
     ax.plot(
         plot_thetas,
         counts,
-        "ko-",
+        "o-",
+        color=line_color,
+        markerfacecolor=line_color,
+        markeredgecolor=line_color,
         linewidth=2.0,
         markersize=6,
+        zorder=3,
         label="counts vs twist angle",
     )
 
-    ax.set_xlabel(r"Magic angle $\theta$ (°)", fontdict=CSFONT)
-    ax.set_ylabel("Count", fontdict=CSFONT)
+    ax.set_xlabel(r"Magic angle $\theta$ (°)", fontdict=SUMMARY_CSFONT)
+    ax.set_ylabel("Count", fontdict=SUMMARY_CSFONT)
+    ax.tick_params(axis="both", labelsize=SUMMARY_CSFONT["size"])
+    ax.xaxis.labelpad = 6
+    ax.yaxis.labelpad = 8
     ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
+    _savefig_summary(fig, out_path, dpi=dpi)
+    print(f"  Wrote {out_path}", flush=True)
 
 
 def magic_angle_ensemble_stats(
@@ -1036,8 +1099,8 @@ def _plot_mean_std_vs_twist(
     title: str,
     out_path: Path,
     dpi: int,
-    color: str = "C0",
-    label: str = "ensemble mean",
+    color: str = MODEL_COLOR,
+    label: str = MU_PRED_LABEL,
     y_scale: float = 1.0,
     arpes_points: Optional[Sequence[ArpesBandwidthPoint]] = None,
 ) -> None:
@@ -1054,19 +1117,23 @@ def _plot_mean_std_vs_twist(
         m_v = mean[valid]
         s_v = std[valid]
         ax.plot(t_v, m_v, "o-", color=color, label=label)
-        ax.fill_between(t_v, m_v - s_v, m_v + s_v, color=color, alpha=0.3)
+        ax.fill_between(
+            t_v, m_v - s_v, m_v + s_v, color=color, alpha=0.3, label=SIGMA_LABEL,
+        )
 
     if arpes_points:
         overlay_arpes_bandwidth(ax, arpes_points)
-        ax.legend(prop={"family": CSFONT["fontname"], "size": LEGEND_FONTSIZE})
 
-    ax.set_xlabel(r"Twist angle $\theta$ (°)", fontdict=CSFONT)
-    ax.set_ylabel(ylabel, fontdict=CSFONT)
+    if valid.any() or arpes_points:
+        ax.legend(prop={"family": SUMMARY_CSFONT["fontname"], "size": LEGEND_FONTSIZE})
+
+    _style_summary_axes(
+        ax,
+        xlabel=r"Twist angle $\theta$ (°)",
+        ylabel=ylabel,
+    )
     ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
+    _savefig_summary(fig, out_path, dpi=dpi)
     #print(f"  Wrote {out_path}", flush=True)
 
 
@@ -1090,8 +1157,8 @@ def plot_fermi_velocity_vs_twist(
         ),
         out_path=out_path,
         dpi=dpi,
-        color="C0",
-        label=r"$|v_F|$ (mean over 3 nearest $k$)",
+        color=MODEL_COLOR,
+        label=MU_PRED_LABEL,
         y_scale=FERMI_VEL_DISPLAY_SCALE,
     )
 
@@ -1107,7 +1174,7 @@ def plot_vs_twist_with_samples(
     title: str,
     subtitle: str,
     out_path: Path,
-    color: str = "C0",
+    color: str = MODEL_COLOR,
     n_curves: int = DEFAULT_N_FERMI_SAMPLE_CURVES,
     dpi: int = DEFAULT_DPI,
     y_scale: float = 1.0,
@@ -1151,23 +1218,25 @@ def plot_vs_twist_with_samples(
         t_v = theta_stats[valid]
         m_v = mean[valid]
         s_v = std[valid]
-        ax.plot(t_v, m_v, "o-", color=color, lw=2.0, label="ensemble mean", zorder=3)
+        ax.plot(t_v, m_v, "o-", color=color, lw=2.0, label=MU_PRED_LABEL, zorder=3)
         ax.fill_between(
             t_v, m_v - s_v, m_v + s_v, color=color, alpha=0.3,
-            label="ensemble std", zorder=2,
+            label=SIGMA_LABEL, zorder=2,
         )
 
     if arpes_points:
         overlay_arpes_bandwidth(ax, arpes_points)
-        ax.legend(prop={"family": CSFONT["fontname"], "size": LEGEND_FONTSIZE})
 
-    ax.set_xlabel(r"Twist angle $\theta$ (°)", fontdict=CSFONT)
-    ax.set_ylabel(ylabel, fontdict=CSFONT)
+    if valid.any() or arpes_points:
+        ax.legend(prop={"family": SUMMARY_CSFONT["fontname"], "size": LEGEND_FONTSIZE})
+
+    _style_summary_axes(
+        ax,
+        xlabel=r"Twist angle $\theta$ (°)",
+        ylabel=ylabel,
+    )
     ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
+    _savefig_summary(fig, out_path, dpi=dpi)
     print(f"  Wrote {out_path}", flush=True)
 
 
@@ -1194,7 +1263,7 @@ def plot_fermi_velocity_vs_twist_with_samples(
         title=rf"{model_name}  $T = {t_label}$  {tb_label}",
         subtitle="Fermi velocity at K",
         out_path=out_path,
-        color="C0",
+        color=MODEL_COLOR,
         n_curves=n_curves,
         dpi=dpi,
         y_scale=FERMI_VEL_DISPLAY_SCALE,
@@ -1226,7 +1295,7 @@ def plot_flat_band_width_vs_twist_with_samples(
         title=rf"{model_name}  $T = {t_label}$  {tb_label}",
         subtitle="Occupied flat-band width (2 lowest of 4 bands nearest $E_F$)",
         out_path=out_path,
-        color="C1",
+        color=MODEL_COLOR,
         n_curves=n_curves,
         dpi=dpi,
         arpes_points=arpes_points,
@@ -1254,8 +1323,8 @@ def plot_flat_band_width_vs_twist(
         ),
         out_path=out_path,
         dpi=dpi,
-        color="C1",
-        label="occupied flat-band width",
+        color=MODEL_COLOR,
+        label=MU_PRED_LABEL,
         arpes_points=arpes_points,
     )
 
@@ -1283,24 +1352,36 @@ def plot_band_gaps_vs_twist(
         t_lo = thetas[valid_lo]
         m_lo = gap_lo_mean[valid_lo]
         s_lo = gap_lo_std[valid_lo]
-        ax.plot(t_lo, m_lo, "o-", color="C2", label="valence band gap")
-        ax.fill_between(t_lo, m_lo - s_lo, m_lo + s_lo, color="C2", alpha=0.3)
+        ax.plot(
+            t_lo, m_lo, "o-", color=MODEL_COLOR_VAL,
+            label=r"$\mu_{\mathrm{pred}}^{\mathrm{val}}$",
+        )
+        ax.fill_between(
+            t_lo, m_lo - s_lo, m_lo + s_lo, color=MODEL_COLOR_VAL, alpha=0.3,
+            label=SIGMA_LABEL,
+        )
 
     valid_hi = np.isfinite(gap_hi_mean)
     if valid_hi.any():
         t_hi = thetas[valid_hi]
         m_hi = gap_hi_mean[valid_hi]
         s_hi = gap_hi_std[valid_hi]
-        ax.plot(t_hi, m_hi, "s-", color="C3", label="conduction band gap")
-        ax.fill_between(t_hi, m_hi - s_hi, m_hi + s_hi, color="C3", alpha=0.3)
+        ax.plot(
+            t_hi, m_hi, "s-", color=MODEL_COLOR_COND,
+            label=r"$\mu_{\mathrm{pred}}^{\mathrm{cond}}$",
+        )
+        ax.fill_between(
+            t_hi, m_hi - s_hi, m_hi + s_hi, color=MODEL_COLOR_COND, alpha=0.3,
+        )
 
-    ax.set_xlabel(r"Twist angle $\theta$ (°)", fontdict=CSFONT)
-    ax.set_ylabel("Band gap (eV)", fontdict=CSFONT)
+    _style_summary_axes(
+        ax,
+        xlabel=r"Twist angle $\theta$ (°)",
+        ylabel="Band gap (eV)",
+    )
+    ax.legend(prop={"family": SUMMARY_CSFONT["fontname"], "size": LEGEND_FONTSIZE})
     ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(out_path), dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
+    _savefig_summary(fig, out_path, dpi=dpi)
     #print(f"  Wrote {out_path}", flush=True)
 
 
@@ -1559,7 +1640,7 @@ def _plot_single_band_structure(
     sym_labels: Sequence[str],
     *,
     ylim: Tuple[float, float],
-    band_color: str = "steelblue",
+    band_color: str = MODEL_COLOR,
     title: str = "",
 ) -> None:
     """Draw one sample's bands on *ax* (no ensemble fill)."""
@@ -1575,7 +1656,6 @@ def _plot_single_band_structure(
             linewidth=0.9, alpha=0.9, zorder=2,
         )
 
-    ax.axhline(0.0, color="red", linestyle="--", linewidth=0.9, zorder=3)
     for xv in k_node:
         ax.axvline(xv, color="black", linestyle="--", linewidth=0.6, zorder=3)
 
@@ -1636,7 +1716,7 @@ def plot_gap_presence_example_bands(
         has_ex.k_node,
         has_ex.sym_labels,
         ylim=ylim,
-        band_color="C0",
+        band_color=MODEL_COLOR_VAL,
         title=(
             f"has gap\n"
             rf"$\theta={has_ex.theta:g}^\circ$, $\Delta={has_ex.gap:.4f}$ eV"
@@ -1649,7 +1729,7 @@ def plot_gap_presence_example_bands(
         no_ex.k_node,
         no_ex.sym_labels,
         ylim=ylim,
-        band_color="C1",
+        band_color=MODEL_COLOR_COND,
         title=(
             f"no gap\n"
             rf"$\theta={no_ex.theta:g}^\circ$, $\Delta={no_ex.gap:.4e}$ eV"
@@ -1769,6 +1849,24 @@ def plot_twist_angle_summaries(
         **common,
     )
 
+    if arpes_points:
+        thetas_w = np.array([s.theta for s in stats_list], dtype=float)
+        mu_w = np.array([s.occupied_bandwidth_mean for s in stats_list], dtype=float)
+        sig_w = np.array([s.occupied_bandwidth_std for s in stats_list], dtype=float)
+        zres = compute_zscores(
+            thetas_w,
+            mu_w,
+            sig_w,
+            [p.theta_deg for p in arpes_points],
+            [p.width_ev for p in arpes_points],
+            [
+                asymmetric_sigma(p.yerr_lower_ev, p.yerr_upper_ev)
+                for p in arpes_points
+            ],
+            metric="occupied flat-band width",
+        )
+        print_zscore_report(zres)
+
     if thetas is not None and bandwidth_samples is not None and bandwidth_samples.size > 0:
         plot_flat_band_width_vs_twist_with_samples(
             stats_list,
@@ -1838,8 +1936,8 @@ def main() -> None:
     )
     p.add_argument(
         "--band-color",
-        default="steelblue",
-        help="Colour for mean-band lines and fill (default: steelblue).",
+        default=MODEL_COLOR,
+        help=f"Colour for mean-band lines and fill (default: {MODEL_COLOR}).",
     )
     p.add_argument(
         "--fill-alpha",
@@ -1990,7 +2088,9 @@ def main() -> None:
                     if theta is None:
                         continue
 
-                    npz_in_dir = sorted(theta_dir.glob("*.npz"))
+                    npz_in_dir = sorted(theta_dir.glob("sample*.npz"))
+                    if not npz_in_dir:
+                        npz_in_dir = sorted(theta_dir.glob("*.npz"))
                     dir_groups = group_npz_files(npz_in_dir)
                     if not dir_groups:
                         print(
@@ -1999,8 +2099,8 @@ def main() -> None:
                         )
                         continue
 
-                    # All prefixes in one theta directory share the same twist angle.
-                    members = next(iter(dir_groups.values()))
+                    # Prefer the largest ensemble group (skip caches / stray .npz).
+                    members = max(dir_groups.values(), key=len)
                     data = stack_ensemble(members)
                     if data is None:
                         print(

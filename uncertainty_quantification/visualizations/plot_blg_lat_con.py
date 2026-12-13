@@ -5,8 +5,13 @@ Total energy vs in-plane lattice constant for bilayer graphene.
 DFT reference: single-point energies in ``data/blg_lat_con_structures.xyz``.
 Model ensemble: total energies on the same structures for each MCMC draw.
 Plots show ensemble mean ± std with DFT overlay, one figure per stacking.
+
+Energies are shifted by the AB DFT equilibrium ``E_ab(a0)`` (quadratic fit to
+the three lowest-energy AB DFT points) and divided by atom count, so the
+y-axis is ``E − E_ab(a0)`` in eV/atom.
+
 At the end, prints the equilibrium lattice constant from a quadratic ``E(a)``
-fit for DFT and ensemble (mean ± std).
+fit for DFT and ensemble (mean ± std) on the raw total energies.
 
 Output: ``figures/<model>_<stacking>_energy_vs_lat_con.png``
 
@@ -79,6 +84,15 @@ from uq_model_runtime import (  # noqa: E402
     apply_uq_parameters,
     build_uq_calculator,
     is_uq_energy_model,
+)
+from cv_ensemble_eval import (  # noqa: E402
+    CV_COLOR,
+    DEFAULT_CV_DIR,
+    DEFAULT_CV_MODEL_NAME,
+    DEFAULT_CV_SUMMARY,
+    DEFAULT_LAMMPS_EXEC,
+    POD_COLOR,
+    evaluate_cv_ensemble_total_energies,
 )
 
 DEFAULT_FIGURES_DIR = UQ_DIR / "figures"
@@ -286,6 +300,39 @@ def select_pod_model_lowest_nll(
     return best_name
 
 
+def ab_dft_quadratic_energy_zero(
+    frames: Sequence[LatConFrame],
+) -> Tuple[float, float, int]:
+    """
+    AB DFT energy zero from a quadratic fit to the three lowest-energy points.
+
+    Returns ``(a0, E_ab(a0), n_atoms)`` where ``E_ab(a0)`` is the parabolic
+    minimum (total energy, eV) used to shift all plotted curves.
+    """
+    lat_cons, energies, _ = dft_energy_curve(frames, "AB")
+    if lat_cons.size == 0:
+        raise ValueError("No AB DFT lattice-constant points available for energy zero.")
+
+    n_atoms = int(len(next(f.atoms for f in frames if f.stacking == "AB")))
+    order = np.argsort(energies)
+    take = order[: min(3, order.size)]
+    _coeffs, a0, e0 = fit_quadratic_energy_vs_lat_con(lat_cons[take], energies[take])
+    if not np.isfinite(e0):
+        raise ValueError("AB DFT quadratic energy zero is non-finite.")
+    return float(a0), float(e0), n_atoms
+
+
+def shift_energies_per_atom(
+    energies: np.ndarray,
+    e_ab_a0: float,
+    n_atoms: int,
+) -> np.ndarray:
+    """Return ``(E − E_ab(a0)) / n_atoms`` (eV/atom)."""
+    if n_atoms <= 0:
+        raise ValueError(f"n_atoms must be positive, got {n_atoms}")
+    return (np.asarray(energies, dtype=float) - float(e_ab_a0)) / float(n_atoms)
+
+
 def plot_energy_vs_lat_con(
     lat_cons: np.ndarray,
     mean_energy: np.ndarray,
@@ -293,25 +340,61 @@ def plot_energy_vs_lat_con(
     dft_points: Sequence[LatConPoint],
     out_path: Path,
     *,
+    e_ab_a0: float,
+    n_atoms: int,
     dpi: int = 150,
+    color: str = POD_COLOR,
+    mean_label: str = "ensemble mean",
+    std_label: str = "ensemble std",
 ) -> None:
-    """Save total energy vs lattice constant with DFT overlay."""
+    """Save ``E − E_ab(a0)`` (eV/atom) vs lattice constant with DFT overlay."""
+    plot_energy_vs_lat_con_compare(
+        [
+            (mean_label, lat_cons, mean_energy, std_energy, color),
+        ],
+        dft_points,
+        out_path,
+        e_ab_a0=e_ab_a0,
+        n_atoms=n_atoms,
+        dpi=dpi,
+        std_label_suffix=std_label.replace("ensemble ", ""),
+    )
+
+
+def plot_energy_vs_lat_con_compare(
+    ensembles: Sequence[Tuple[str, np.ndarray, np.ndarray, np.ndarray, str]],
+    dft_points: Sequence[LatConPoint],
+    out_path: Path,
+    *,
+    e_ab_a0: float,
+    n_atoms: int,
+    dpi: int = 150,
+    std_label_suffix: str = "std",
+) -> None:
+    """Overlay one or more ensemble mean±std curves vs DFT on *a*."""
     fig, ax = plt.subplots(figsize=(7.0, 4.5))
 
-    ax.plot(lat_cons, mean_energy, label="ensemble mean", color="C0", zorder=2)
-    ax.fill_between(
-        lat_cons,
-        mean_energy - std_energy,
-        mean_energy + std_energy,
-        alpha=0.3,
-        color="C0",
-        label="ensemble std",
-        zorder=1,
-    )
+    for label, lat_cons, mean_energy, std_energy, color in ensembles:
+        mean_plot = shift_energies_per_atom(mean_energy, e_ab_a0, n_atoms)
+        std_plot = np.asarray(std_energy, dtype=float) / float(n_atoms)
+        ax.plot(lat_cons, mean_plot, label=label, color=color, zorder=2)
+        ax.fill_between(
+            lat_cons,
+            mean_plot - std_plot,
+            mean_plot + std_plot,
+            alpha=0.3,
+            color=color,
+            label=f"{label} {std_label_suffix}",
+            zorder=1,
+        )
 
     if dft_points:
         dft_x = np.asarray([p.lat_con for p in dft_points], dtype=float)
-        dft_y = np.asarray([p.energy for p in dft_points], dtype=float)
+        dft_y = shift_energies_per_atom(
+            np.asarray([p.energy for p in dft_points], dtype=float),
+            e_ab_a0,
+            n_atoms,
+        )
         ax.plot(
             dft_x,
             dft_y,
@@ -323,7 +406,7 @@ def plot_energy_vs_lat_con(
         )
 
     ax.set_xlabel(r"lattice constant $a$ (Å)", fontdict=CSFONT)
-    ax.set_ylabel("total energy (eV)", fontdict=CSFONT)
+    ax.set_ylabel(r"$E-E_{\mathrm{ab}}(a_{0})$ (eV/atom)", fontdict=CSFONT)
     ax.legend(prop={"family": CSFONT["fontname"], "size": 15})
     ax.grid(True, alpha=0.25)
     fig.tight_layout()
@@ -443,6 +526,25 @@ def main() -> None:
         epilog=__doc__,
     )
     add_energy_models_arg(p, required=False)
+    p.add_argument(
+        "--cv-ensemble",
+        action="store_true",
+        help=(
+            "Use the within-SE POD CV fold ensemble "
+            f"({DEFAULT_CV_MODEL_NAME}); plotted in red."
+        ),
+    )
+    p.add_argument(
+        "--compare-cv-mcmc",
+        action="store_true",
+        help=(
+            "Evaluate CV and MCMC (--models) ensembles, write separate "
+            "figures for each, and overlay-comparison figures."
+        ),
+    )
+    p.add_argument("--cv-dir", type=Path, default=DEFAULT_CV_DIR)
+    p.add_argument("--cv-summary", type=Path, default=DEFAULT_CV_SUMMARY)
+    p.add_argument("--lammps-exec", type=Path, default=DEFAULT_LAMMPS_EXEC)
     p.add_argument("--ensemble-dir", default=DEFAULT_ENSEMBLE_DIR)
     p.add_argument(
         "--temperature",
@@ -518,7 +620,28 @@ def main() -> None:
             a_vals = ", ".join(f"{p.lat_con:.3f}" for p in points)
             print(f"  DFT {stacking}: {len(points)} point(s)  a (Å) = {a_vals}", flush=True)
 
-    if args.models:
+    a0_ab, e_ab_a0, n_atoms = ab_dft_quadratic_energy_zero(lat_con_frames)
+    print(
+        f"  Energy zero: AB DFT quadratic on 3 lowest points → "
+        f"a0={a0_ab:.6f} Å, E_ab(a0)={e_ab_a0:.6f} eV, "
+        f"n_atoms={n_atoms}  (plot: (E−E_ab(a0))/n_atoms)",
+        flush=True,
+    )
+
+    default_mcmc_model = "POD_energy_POD_index_19_b9314f56bf33f5d1"
+
+    if args.compare_cv_mcmc:
+        mcmc_models = (
+            expand_model_patterns(args.models, args.ensemble_dir)
+            if args.models
+            else [default_mcmc_model]
+        )
+        if not mcmc_models:
+            p.error("No MCMC models matched --models for --compare-cv-mcmc.")
+        models = []  # handled in dedicated compare block below
+    elif args.cv_ensemble:
+        models = [DEFAULT_CV_MODEL_NAME]
+    elif args.models:
         models = expand_model_patterns(args.models, args.ensemble_dir)
         if not models:
             p.error("No models matched --models patterns.")
@@ -534,11 +657,175 @@ def main() -> None:
         except ValueError as exc:
             p.error(str(exc))
 
-    print(f"Models: {models}", flush=True)
-
     model_a_eq: Dict[str, Dict[str, Tuple[float, float]]] = {}
 
+    if args.compare_cv_mcmc:
+        mcmc_name = mcmc_models[0]
+        print(
+            f"\n[compare-cv-mcmc] CV={DEFAULT_CV_MODEL_NAME}  "
+            f"MCMC={mcmc_name}  n_samples={args.n_samples}",
+            flush=True,
+        )
+
+        stack_slices: Dict[str, Tuple[np.ndarray, slice]] = {}
+        all_atoms: List[Atoms] = []
+        for stacking in STACKINGS:
+            frames = [fr for fr in lat_con_frames if fr.stacking == stacking]
+            frames = sorted(frames, key=lambda fr: fr.lat_con)
+            if not frames:
+                continue
+            lat_cons = np.asarray([fr.lat_con for fr in frames], dtype=float)
+            start = len(all_atoms)
+            all_atoms.extend(fr.atoms for fr in frames)
+            stack_slices[stacking] = (lat_cons, slice(start, len(all_atoms)))
+
+        print(f"\n--- Model: {DEFAULT_CV_MODEL_NAME} (CV within-SE) ---", flush=True)
+        cv_energy, _used = evaluate_cv_ensemble_total_energies(
+            all_atoms,
+            cv_dir=Path(args.cv_dir),
+            cv_summary=Path(args.cv_summary),
+            lammps_exec=Path(args.lammps_exec),
+        )
+        cv_n = int(cv_energy.shape[1])
+        print(f"  {cv_n} successful CV ensemble member(s)", flush=True)
+
+        print(f"\n--- Model: {mcmc_name} (MCMC) ---", flush=True)
+        pkl_path, t_used = resolve_ensemble_pickle(
+            mcmc_name,
+            args.ensemble_dir,
+            args.temperature,
+            calibration_metrics_dir=args.calibration_metrics_dir,
+            calibration_target=args.calibration_target,
+        )
+        print(f"  Ensemble pickle: {pkl_path}  (T={t_used:g})", flush=True)
+        ens_dict = load_ensemble_pickle(pkl_path)
+        ensemble = np.asarray(ens_dict["ensemble"]["energy"], dtype=float)
+        ensemble_shuffled = _shuffle_ensemble(ensemble, args.seed)
+        calc_obj, set_params_fn, load_name = build_uq_calculator(
+            mcmc_name, extra_kw=cli_hyperparams or None,
+        )
+        print(f"  Calculator: {load_name}", flush=True)
+
+        model_a_eq[DEFAULT_CV_MODEL_NAME] = {}
+        model_a_eq[mcmc_name] = {}
+        mcmc_tag = mcmc_name
+        if "POD_index_" in mcmc_name:
+            mcmc_tag = "POD_" + mcmc_name.split("POD_index_", 1)[1].split("_", 1)[0]
+        elif len(mcmc_tag) > 40:
+            mcmc_tag = mcmc_tag[:40]
+        compare_stem = f"CV_{mcmc_tag}"
+
+        for stacking, (lat_cons, sl) in stack_slices.items():
+            cv_ens = cv_energy[sl, :]
+            cv_mean = np.nanmean(cv_ens, axis=1)
+            cv_std = np.nanstd(cv_ens, axis=1)
+            a_cv, a_cv_std = equilibrium_lat_con_ensemble_stats(lat_cons, cv_ens)
+            model_a_eq[DEFAULT_CV_MODEL_NAME][stacking] = (a_cv, a_cv_std)
+
+            lat_cons_m, mean_m, std_m, mcmc_ens, mcmc_n = evaluate_ensemble_vs_lat_con(
+                calc_obj,
+                ensemble_shuffled,
+                args.n_samples,
+                stacking,
+                lat_con_frames,
+                set_params_fn=set_params_fn,
+            )
+            if mcmc_n == 0:
+                print(f"  {stacking}: no successful MCMC members — skip", flush=True)
+                continue
+            a_m, a_m_std = equilibrium_lat_con_ensemble_stats(lat_cons_m, mcmc_ens)
+            model_a_eq[mcmc_name][stacking] = (a_m, a_m_std)
+
+            cv_out = figures_dir / f"{DEFAULT_CV_MODEL_NAME}_{stacking}_energy_vs_lat_con.png"
+            plot_energy_vs_lat_con(
+                lat_cons, cv_mean, cv_std, dft_by_stack.get(stacking, []),
+                cv_out, e_ab_a0=e_ab_a0, n_atoms=n_atoms, dpi=args.dpi,
+                color=CV_COLOR, mean_label="CV", std_label="CV std",
+            )
+            print(f"    Wrote {cv_out}  (n={cv_n})", flush=True)
+
+            mcmc_out = figures_dir / f"{mcmc_name}_{stacking}_energy_vs_lat_con.png"
+            plot_energy_vs_lat_con(
+                lat_cons_m, mean_m, std_m, dft_by_stack.get(stacking, []),
+                mcmc_out, e_ab_a0=e_ab_a0, n_atoms=n_atoms, dpi=args.dpi,
+                color=POD_COLOR, mean_label="MCMC", std_label="MCMC std",
+            )
+            print(f"    Wrote {mcmc_out}  (n={mcmc_n})", flush=True)
+
+            compare_out = figures_dir / f"{compare_stem}_{stacking}_energy_vs_lat_con.png"
+            plot_energy_vs_lat_con_compare(
+                [
+                    ("CV", lat_cons, cv_mean, cv_std, CV_COLOR),
+                    ("MCMC", lat_cons_m, mean_m, std_m, POD_COLOR),
+                ],
+                dft_by_stack.get(stacking, []),
+                compare_out,
+                e_ab_a0=e_ab_a0,
+                n_atoms=n_atoms,
+                dpi=args.dpi,
+            )
+            print(f"    Wrote {compare_out}", flush=True)
+
+        if hasattr(calc_obj, "close"):
+            calc_obj.close()
+        print_equilibrium_lat_con_summary(dft_a_eq, model_a_eq)
+        print("Done.", flush=True)
+        return
+
+    print(f"Models: {models}", flush=True)
+
     for model_name in models:
+        use_cv = bool(args.cv_ensemble) or ("CV_within_SE" in model_name)
+        curve_color = CV_COLOR if use_cv else POD_COLOR
+
+        if use_cv:
+            print(f"\n--- Model: {model_name} (CV within-SE) ---", flush=True)
+            # Evaluate all AB/AA lattice-constant frames once.
+            stack_slices: Dict[str, Tuple[np.ndarray, slice]] = {}
+            all_atoms: List[Atoms] = []
+            for stacking in STACKINGS:
+                frames = [
+                    fr for fr in lat_con_frames if fr.stacking == stacking
+                ]
+                frames = sorted(frames, key=lambda fr: fr.lat_con)
+                if not frames:
+                    continue
+                lat_cons = np.asarray([fr.lat_con for fr in frames], dtype=float)
+                start = len(all_atoms)
+                all_atoms.extend(fr.atoms for fr in frames)
+                stack_slices[stacking] = (lat_cons, slice(start, len(all_atoms)))
+
+            energy_all, _used = evaluate_cv_ensemble_total_energies(
+                all_atoms,
+                cv_dir=Path(args.cv_dir),
+                cv_summary=Path(args.cv_summary),
+                lammps_exec=Path(args.lammps_exec),
+            )
+            n_ok = int(energy_all.shape[1])
+            model_a_eq[model_name] = {}
+            for stacking, (lat_cons, sl) in stack_slices.items():
+                energy_ensemble = energy_all[sl, :]
+                mean_energy = np.nanmean(energy_ensemble, axis=1)
+                std_energy = np.nanstd(energy_ensemble, axis=1)
+                a_mean, a_std = equilibrium_lat_con_ensemble_stats(
+                    lat_cons, energy_ensemble,
+                )
+                model_a_eq[model_name][stacking] = (a_mean, a_std)
+                out_path = figures_dir / f"{model_name}_{stacking}_energy_vs_lat_con.png"
+                plot_energy_vs_lat_con(
+                    lat_cons,
+                    mean_energy,
+                    std_energy,
+                    dft_by_stack.get(stacking, []),
+                    out_path,
+                    e_ab_a0=e_ab_a0,
+                    n_atoms=n_atoms,
+                    dpi=args.dpi,
+                    color=curve_color,
+                )
+                print(f"    Wrote {out_path}  (n={n_ok})", flush=True)
+            continue
+
         if not is_uq_energy_model(model_name):
             print(
                 f"  skip {model_name!r}: unsupported UQ model",
@@ -600,7 +887,10 @@ def main() -> None:
                 std_energy,
                 dft_by_stack.get(stacking, []),
                 out_path,
+                e_ab_a0=e_ab_a0,
+                n_atoms=n_atoms,
                 dpi=args.dpi,
+                color=curve_color,
             )
             print(f"    Wrote {out_path}  (n={n_ok})", flush=True)
 

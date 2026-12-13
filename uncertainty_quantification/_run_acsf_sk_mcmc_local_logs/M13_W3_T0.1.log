@@ -1,0 +1,27 @@
+=== [10/210] /home/dpalmer/miniconda3/envs/blg_uq/bin/python run_MCMC.py -m ACSF_hoppings_sk -M 13 -W 3 -B 0.1 ===
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 2.87s
+hopping  MAE from best fit = 0.0029490346929490533
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004351584969560136)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 4.367751787855262e-05
+T = T_weight * C0 / n_params: 4.199761334476214e-08
+running MCMC for ACSF_hoppings_sk_M_13_W_3
+nwalkers = 208
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000
+[timing] sampler.run_mcmc: 1134.14s total  |  0.06s/step  |  ~0.3ms per walker eval
+Mean acceptance fraction: 0.03732909
+Shape of ensemble = (10006, 104)
+[timing] get_MCMC_ensemble: 1134.35s
+[checkpoint] saving ensemble (no predictions yet) → ensembles/ACSF_hoppings_sk_M_13_W_3/ACSF_hoppings_sk_M_13_W_3_ensemble_T_0.1.pkl
+[checkpoint] done
+getting ypred samples
+[evaluate_ensemble] evaluating test set only (use --eval-full to also evaluate the full dataset).
+shape of cleaned hopping ensemble =  (10006, 104)
+[timing] evaluate_ensemble: 10.57s
+[timing] MCMC + evaluate_ensemble + pool teardown: 1147.21s
+total time = 1147.2134351730347
+saving model (with predictions) → ensembles/ACSF_hoppings_sk_M_13_W_3/ACSF_hoppings_sk_M_13_W_3_ensemble_T_0.1.pkl

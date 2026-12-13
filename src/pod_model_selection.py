@@ -169,17 +169,26 @@ def pod_hyperparam_search_cache_paths(pod_hash: str) -> list[Path]:
         return []
     # Resolve at call time so CWD / chdir in callers is respected.
     pod_dir = _pod_dir()
-    cache_root = pod_dir / "pod_hyperparam_search_cache"
-    paths = [
-        cache_root / "POD_energy" / f"{h}.npz",
-        cache_root / "POD_energy_MBD" / f"{h}.npz",
-        cache_root / f"{h}.npz",
+    cache_roots = [
+        pod_dir / "pod_hyperparam_search_cache",
+        # 5-body / rcut=7 search results live in a nested results folder.
+        pod_dir / "search_results_5bodyterms" / "pod_hyperparam_search_cache",
     ]
-    # Also pick up other LOT / model subdirs (e.g. POD_energy_DFTD3).
-    if cache_root.is_dir():
-        for sub in sorted(cache_root.glob(f"*/{h}.npz")):
-            if sub not in paths:
-                paths.append(sub)
+    paths: list[Path] = []
+    for cache_root in cache_roots:
+        candidates = [
+            cache_root / "POD_energy" / f"{h}.npz",
+            cache_root / "POD_energy_MBD" / f"{h}.npz",
+            cache_root / f"{h}.npz",
+        ]
+        for path in candidates:
+            if path not in paths:
+                paths.append(path)
+        # Also pick up other LOT / model subdirs (e.g. POD_energy_DFTD3).
+        if cache_root.is_dir():
+            for sub in sorted(cache_root.glob(f"*/{h}.npz")):
+                if sub not in paths:
+                    paths.append(sub)
     return paths
 
 

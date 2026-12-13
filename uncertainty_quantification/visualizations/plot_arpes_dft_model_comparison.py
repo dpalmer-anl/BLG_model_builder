@@ -36,13 +36,14 @@ from ase import Atoms
 from ase.io import read, write
 
 CSFONT = {"fontname": "sans-serif", "size": 20}
+LEGEND_FONTSIZE = 10
 plt.rcParams.update(
     {
         "font.family": CSFONT["fontname"],
         "font.size": CSFONT["size"],
         "axes.labelsize": CSFONT["size"],
         "axes.titlesize": CSFONT["size"],
-        "legend.fontsize": 15,
+        "legend.fontsize": LEGEND_FONTSIZE,
         "xtick.labelsize": CSFONT["size"],
         "ytick.labelsize": CSFONT["size"],
     }
@@ -81,6 +82,15 @@ DEFAULT_N_SAMPLES = 200
 DEFAULT_ENSEMBLE_SEED = 0
 DEFAULT_DFT_MATCH_TOL_EV = 0.1
 DEFAULT_VACUUM_C = 20.0
+
+# Match plot_tblg_bands.py legend / color convention
+MODEL_COLOR = "tab:blue"
+DFT_COLOR = "tab:green"
+EXP_COLOR = "black"
+MU_PRED_LABEL = r"$\mu_{\mathrm{pred}}$"
+SIGMA_LABEL = r"$\sigma$"
+EXPT_LABEL = "expt"
+DFT_LABEL = "DFT"
 
 K_FRAC = np.array([1.0 / 3.0, 2.0 / 3.0, 0.0])
 GAMMA_FRAC = np.array([0.0, 0.0, 0.0])
@@ -488,64 +498,56 @@ def plot_comparison(
     out_path: Path,
     dpi: int = 150,
 ) -> None:
-    fig, ax = plt.subplots(figsize=(8.0, 5.5))
-    tb_color = "C0"
+    """ARPES / DFT / μ_pred±σ comparison in ``plot_tblg_bands`` style."""
+    fig, ax = plt.subplots(figsize=(6, 5))
 
-    for band in arpes_bands:
-        ax.scatter(
-            band[:, 0], band[:, 1],
-            s=18, color="C3", alpha=0.75, linewidths=0,
-        )
-    for band in dft_bands[:2]:
-        ax.scatter(
-            band[:, 0], band[:, 1],
-            s=22, color="C2", alpha=0.9, linewidths=0,
-        )
-
-    std_band = None
-    mean_line = None
+    labeled_mean = False
+    labeled_sigma = False
     for ib in range(tb_mean.shape[1]):
         m = tb_mean[:, ib]
         s = tb_std[:, ib]
-        (line,) = ax.plot(
-            x_grid, m, "-", color=tb_color, lw=2.0, zorder=3,
+        mean_label = MU_PRED_LABEL if not labeled_mean else None
+        sigma_label = SIGMA_LABEL if not labeled_sigma else None
+        ax.plot(
+            x_grid, m,
+            color=MODEL_COLOR, linewidth=0.8, alpha=0.85, zorder=2,
+            label=mean_label,
         )
-        if ib == 0:
-            mean_line = line
-        band_fill = ax.fill_between(
+        if mean_label is not None:
+            labeled_mean = True
+        ax.fill_between(
             x_grid, m - s, m + s,
-            color=tb_color, alpha=0.25, zorder=2,
+            color=MODEL_COLOR, alpha=0.3, linewidth=0, zorder=1,
+            label=sigma_label,
         )
-        if ib == 0:
-            std_band = band_fill
+        if sigma_label is not None:
+            labeled_sigma = True
 
-    ax.axhline(0.0, color="k", ls="--", lw=1.0, alpha=0.6)
-    ax.axvline(0.0, color="k", ls=":", lw=1.0, alpha=0.5)
+    labeled_dft = False
+    for band in dft_bands[:2]:
+        order = np.argsort(band[:, 0])
+        ax.plot(
+            band[order, 0], band[order, 1],
+            "s-", color=DFT_COLOR, ms=5, lw=1.5, alpha=0.95, zorder=3,
+            label=DFT_LABEL if not labeled_dft else None,
+        )
+        labeled_dft = True
+
+    labeled_expt = False
+    for band in arpes_bands:
+        order = np.argsort(band[:, 0])
+        ax.plot(
+            band[order, 0], band[order, 1],
+            "D-", color=EXP_COLOR, ms=5, lw=1.5, zorder=4,
+            label=EXPT_LABEL if not labeled_expt else None,
+        )
+        labeled_expt = True
+
+    ax.axhline(0.0, color="k", ls="--", lw=0.8, alpha=0.5, zorder=0)
+    ax.axvline(0.0, color="k", ls=":", lw=0.8, alpha=0.45, zorder=0)
     ax.set_xlabel(r"distance from $K$ (Å$^{-1}$)", fontdict=CSFONT)
     ax.set_ylabel(r"$E - E_F$ (eV)", fontdict=CSFONT)
-    ax.grid(True, alpha=0.25)
-
-    from matplotlib.lines import Line2D
-    from matplotlib.patches import Patch
-
-    legend_handles = [
-        Line2D([0], [0], marker="o", color="w", markerfacecolor="C3", markersize=8, label="ARPES"),
-        Line2D([0], [0], marker="o", color="w", markerfacecolor="C2", markersize=8, label="DFT"),
-    ]
-    if mean_line is not None:
-        mean_line.set_label("TB mean")
-        legend_handles.append(mean_line)
-    if std_band is not None:
-        legend_handles.append(
-            Patch(facecolor=tb_color, alpha=0.25, edgecolor="none", label=r"TB $\pm 1\sigma$"),
-        )
-
-    ax.legend(
-        handles=legend_handles,
-        loc="upper left",
-        prop={"family": CSFONT["fontname"], "size": 15},
-        frameon=True,
-    )
+    ax.legend(prop={"family": CSFONT["fontname"], "size": LEGEND_FONTSIZE})
 
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)

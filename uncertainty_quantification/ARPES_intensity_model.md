@@ -2,10 +2,11 @@
 
 Reference documentation for the ARPES intensity computed by
 
-- `visualizations/plot_arpes_cutV_tblg.py` — runs the cut and writes `I(k_y, E)`
-- `visualizations/plot_arpes_cutV_vs_experiment.py` — extracts p1/p2 and compares to experiment
-- `visualizations/plot_arpes_tblg_band_gap.py` — shared intensity routines used by the batch workflow
-- `run_uq_propagation_bands.py --arpes-ky-path` — produces the eigenvalue/eigenvector NPZs
+- `run_uq_propagation_bands.py --arpes-ky-path` — diagonalises the TB Hamiltonian
+  on cut V and writes `evals` + `arpes_weights` $W^\lambda(p_z)$ (not full evecs)
+- `visualizations/plot_arpes_tblg_band_gap.py` — reads those NPZs and forms $I(k,E)$
+- `visualizations/plot_arpes_cutV_tblg.py` — standalone cut + comparison (inline)
+- `visualizations/plot_arpes_cutV_vs_experiment.py` — extracts p1/p2 vs experiment
 
 Experimental reference: Q. Li, H. Zhang *et al.*, "Evolution of the flat band and the role of
 lattice relaxations in twisted bilayer graphene", *Nat. Mater.* **23**, 1070–1076 (2024),
@@ -326,6 +327,31 @@ and EDC is normalised to its own maximum. Only *relative* quantities are compare
 
 - peak **positions** → $\Delta E(p_1,p_2)$, band dispersions
 - peak **height ratio** → $I(p_2)/I(p_1)$ spectral weight transfer
+
+---
+
+## 4b. What is written to the NPZ (`--arpes-ky-path`)
+
+Full eigenvectors are **not** saved (too large for ensemble UQ).  Each
+`sampleNNNN.npz` stores:
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `evals` | `(n_k, n_b)` | $\varepsilon_\lambda - E_F$ (eV); NaN-padded |
+| `arpes_weights` | `(n_k, n_b)` | $W^\lambda(p_z)=\bigl\|\sum_i c_i^\lambda e^{-\mathrm{i}p_z z_i}\bigr\|^2$ |
+| `arpes_pz` | scalar | $p_z$ used when forming the weights (default 5.0 Å⁻¹) |
+| `n_bands_per_k` | `(n_k,)` | number of finite bands at each $k$ |
+| `kvec`, `k_dist`, … | — | cut V geometry (`kx=0`, `ky` span) |
+| `positions`, `cell` | — | geometry (diagnostic / legacy); **not** required for plotting |
+
+Plotting (`plot_arpes_tblg_band_gap.py`) then evaluates
+
+$$
+I(k,E)=\sum_\lambda W^\lambda(p_z)\,\delta_\sigma(E-\varepsilon_\lambda)
+$$
+
+directly from `evals` + `arpes_weights`.  Change $p_z$ by re-running
+`run_uq_propagation_bands.py --arpes-ky-path --arpes-pz …` (weights are baked in).
 
 ---
 

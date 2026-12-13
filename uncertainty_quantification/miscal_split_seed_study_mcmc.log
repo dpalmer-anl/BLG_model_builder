@@ -1,0 +1,96 @@
+=== split-seed MCMC study start 2026-09-09T17:18:23-05:00 ===
+RUN seed=1 T=0.05 2026-09-09T17:18:23-05:00
+[EMCEE] data_split_seed=1
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 2.20s
+hopping  MAE from best fit = 0.0028143605544470804
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004355605364871789)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 4.482634998630985e-05
+T = T_weight * C0 / n_params: 1.778823412155153e-08
+running MCMC for ACSF_hoppings_sk_M_9_W_6
+nwalkers = 252
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+=== split-seed MCMC study start 2026-09-09T17:22:47-05:00 ===
+RUN seed=42 T=0.05 2026-09-09T17:22:47-05:00
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 3.10s
+hopping  MAE from best fit = 0.004259258490807368
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004351584969560136)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 0.04859443894825219
+T = T_weight * C0 / n_params: 1.9283507519147695e-05
+running MCMC for ACSF_hoppings_sk_M_9_W_6
+nwalkers = 252
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000
+=== split-seed MCMC study start 2026-09-09T17:23:47-05:00 ===
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.05.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.1.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.25.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.5.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.75.pkl
+RUN seed=1 T=0.05 2026-09-09T17:23:54-05:00
+[EMCEE] data_split_seed=1
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 2.81s
+hopping  MAE from best fit = 0.0028143605544470804
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004355605364871789)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 4.482634998630985e-05
+T = T_weight * C0 / n_params: 1.778823412155153e-08
+running MCMC for ACSF_hoppings_sk_M_9_W_6
+nwalkers = 252
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000
+=== split-seed MCMC study start 2026-09-09T17:26:18-05:00 ===
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.05.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.1.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.25.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.5.pkl
+SKIP complete ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.75.pkl
+RUN seed=1 T=0.05 2026-09-09T17:26:24-05:00
+[EMCEE] data_split_seed=1
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 3.20s
+hopping  MAE from best fit = 0.0028143605544470804
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004355605364871789)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 4.482634998630985e-05
+T = T_weight * C0 / n_params: 1.778823412155153e-08
+running MCMC for ACSF_hoppings_sk_M_9_W_6
+nwalkers = 252
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000
+[timing] sampler.run_mcmc: 17378.83s total  |  0.87s/step  |  ~3.4ms per walker eval
+Mean acceptance fraction: 0.03666746
+Shape of ensemble = (10017, 126)
+[timing] get_MCMC_ensemble: 17378.87s
+[checkpoint] saving ensemble (no predictions yet) → ensembles/ACSF_hoppings_sk_M_9_W_6/split_seed_1/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.05.pkl
+[checkpoint] done
+getting ypred samples
+[evaluate_ensemble] evaluating test set only (use --eval-full to also evaluate the full dataset).
+shape of cleaned hopping ensemble =  (10017, 126)
+[timing] evaluate_ensemble: 6.99s
+[timing] MCMC + evaluate_ensemble + pool teardown: 17388.36s
+total time = 17388.36372566223
+saving model (with predictions) → ensembles/ACSF_hoppings_sk_M_9_W_6/split_seed_1/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.05.pkl
+DONE seed=1 T=0.05 2026-09-09T22:16:42-05:00
+RUN seed=1 T=0.1 2026-09-09T22:16:42-05:00
+[EMCEE] data_split_seed=1
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 2.87s
+hopping  MAE from best fit = 0.0028143605544470804
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004355605364871789)}
+[timing] get_C0 (best-fit cost eval): 0.00s
+C0 (weighted SSE at best fit): 4.482634998630985e-05
+T = T_weight * C0 / n_params: 3.557646824310306e-08
+running MCMC for ACSF_hoppings_sk_M_9_W_6
+nwalkers = 252
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000

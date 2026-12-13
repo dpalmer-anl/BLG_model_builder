@@ -1,0 +1,317 @@
+
+======================   ALLOCATED NODES   ======================
+    ccc0296: slots=128 max_slots=0 slots_inuse=0 state=UP
+	Flags: DAEMON_LAUNCHED:LOCATION_VERIFIED:SLOTS_GIVEN
+	aliases: ccc0296.campuscluster.illinois.edu,ccc0296
+=================================================================
+
+     Program PWSCF v.7.5 starts on  9Sep2026 at 10:34:48 
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 21 395502 (2009);
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 29 465901 (2017);
+         "P. Giannozzi et al., J. Chem. Phys. 152 154105 (2020);
+          URL http://www.quantum-espresso.org", 
+     in publications or presentations arising from this work. More details at
+     http://www.quantum-espresso.org/quote
+
+     Parallel version (MPI), running on   128 processors
+
+     MPI processes distributed on     1 nodes
+     957773 MiB available memory on the printing compute node when the environment starts
+
+     Reading input from carbon_config_blg_mbd_26.scf.in
+
+     Current dimensions of program PWSCF are:
+     Max number of different atomic species (ntypx) = 10
+     Max number of k-points (npk) =  40000
+     Max angular momentum in pseudopotentials (lmaxx) =  4
+
+     IMPORTANT: XC functional enforced from input :
+     Exchange-correlation= PBE
+                           (   1   4   3   4   0   0   0)
+     Any further DFT definition will be discarded
+     Please, verify this is what you really want
+
+     Message from routine set_cutoff:
+     ecutrho < 4*ecutwfc, are you sure?
+     Message from routine setup:
+     using ibrav=0 with symmetry is DISCOURAGED, use correct ibrav instead
+
+     R & G space division:  proc/nbgrp/npool/nimage =     128
+     Subspace diagonalization in iterative solution of the eigenvalue problem:
+     a serial algorithm will be used
+
+
+     Parallelization info
+     --------------------
+     sticks:   dense  smooth     PW     G-vecs:    dense   smooth      PW
+     Min           5       5      2                 1005     1005     298
+     Max           6       6      3                 1084     1084     383
+     Sum         745     745    361               134669   134669   44309
+
+     Using Slab Decomposition
+
+
+
+     bravais-lattice index     =            0
+     lattice parameter (alat)  =       4.6665  a.u.
+     unit-cell volume          =     712.7547 (a.u.)^3
+     number of atoms/cell      =            4
+     number of atomic types    =            1
+     number of electrons       =        16.00
+     number of Kohn-Sham states=           32
+     kinetic-energy cutoff     =     200.0000  Ry
+     charge density cutoff     =     500.0000  Ry
+     scf convergence threshold =      1.0E-08
+     mixing beta               =       0.7000
+     number of iterations used =            8  plain     mixing
+     Exchange-correlation= PBE
+                           (   1   4   3   4   0   0   0)
+
+     celldm(1)=   4.666490  celldm(2)=   0.000000  celldm(3)=   0.000000
+     celldm(4)=   0.000000  celldm(5)=   0.000000  celldm(6)=   0.000000
+
+     crystal axes: (cart. coord. in units of alat)
+               a(1) = (   1.000000   0.000000   0.000000 )  
+               a(2) = (   0.500000   0.866025   0.000000 )  
+               a(3) = (   0.000000   0.000000   8.099133 )  
+
+     reciprocal axes: (cart. coord. in units 2 pi/alat)
+               b(1) = (  1.000000 -0.577350  0.000000 )  
+               b(2) = (  0.000000  1.154701  0.000000 )  
+               b(3) = (  0.000000  0.000000  0.123470 )  
+
+
+     PseudoPot. # 1 for C  read from file:
+     /u/dpalmer3/qe-7.5/pseudo/C_ONCV_PBE-1.2.upf
+     MD5 check sum: 1a5f83a7b1f58d24996abe00ed223ac6
+     Pseudo is Norm-conserving, Zval =  4.0
+     Generated using ONCVPSP code by D. R. Hamann
+     Using radial grid of  602 points,  4 beta functions with: 
+                l(1) =   0
+                l(2) =   0
+                l(3) =   1
+                l(4) =   1
+
+     atomic species   valence    mass     pseudopotential
+     C                 4.00    12.01000     C ( 1.00)
+
+      4 Sym. Ops., with inversion, found ( 2 have fractional translation)
+
+
+
+   Cartesian axes
+
+     site n.     atom                  positions (alat units)
+         1        C      tau(   1) = (   0.0000000   0.0000000   3.3105208  )
+         2        C      tau(   2) = (   1.0000000   0.5773503   3.3105208  )
+         3        C      tau(   3) = (   0.5000000   0.5773503   4.7886126  )
+         4        C      tau(   4) = (   1.0000000   0.2886751   4.7886126  )
+
+     number of k points=   281
+
+     Number of k-points >= 100: set verbosity='high' to print them.
+
+     Dense  grid:   134669 G-vectors     FFT dimensions: (  36,  36, 270)
+
+     Estimated max dynamical RAM per process >      38.56 MB
+
+     Estimated total dynamical RAM >       4.82 GB
+
+   TS-vdW initialization
+   ---------------------
+
+   Determining TS-vdW damping function parameters...
+     ddamp = 20.000000
+     sR =  0.940000
+   Initializing species #   1 with atomic symbol C  
+     Equispaced/Uniform radial atomic grid detected...
+     Radial grid parameter: NrgpA is   602.
+     Radial grid parameter: gfctrA is  1.000000.
+     Radial grid parameter: dxA is  0.010000.
+     The number of valence electrons, eref, is         3.993033588020965.
+     The reference free atom volume, vref, is        36.672575462192967 bohr^3.
+     Determining intial radial grid cutoff...
+     An acceptable radial grid cutoff was determined by retaining  583 of  602 radial grid points.
+     The magnitude of the atomic pseudo-density at the radial grid cutoff is  2.593873E-05.
+     Using this radial grid cutoff value of         5.820000000000000 au:
+     The free atom volume computed with this cutoff is        36.306207274331967 bohr^3 with an error of  0.999%.
+     Linear grid spacing was computed as:         0.006820000000000 bohr.
+     The free atom static dipole polarizability is     12.000000 bohr^3.
+     The free atom homonuclear C6 coefficient is     46.600000 Hartree bohr^6.
+     The free atom vdW radius is      3.590000 bohr.
+     mbdlib: K-point grid set to  19 19  1, shift: 0.50
+
+     Initial potential from superposition of free atoms
+
+     starting charge      15.9721, renormalised to      16.0000
+
+     negative rho (up, down):  3.079E-05 0.000E+00
+     Starting wfcs are random
+
+     total cpu time spent up to now is       13.3 secs
+
+     Self-consistent Calculation
+
+     iteration #  1     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  1.00E-02,  avg # of iterations = 10.7
+
+     total cpu time spent up to now is      118.7 secs
+
+     total energy              =     -45.56027299 Ry
+     estimated scf accuracy    <       0.37314323 Ry
+
+     iteration #  2     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  2.33E-03,  avg # of iterations =  2.8
+
+     total cpu time spent up to now is      149.7 secs
+
+     total energy              =     -45.61486959 Ry
+     estimated scf accuracy    <       0.00389291 Ry
+
+     iteration #  3     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  2.43E-05,  avg # of iterations =  8.2
+
+     total cpu time spent up to now is      194.5 secs
+
+     total energy              =     -45.61538309 Ry
+     estimated scf accuracy    <       0.00041909 Ry
+
+     iteration #  4     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  2.62E-06,  avg # of iterations =  6.0
+
+     total cpu time spent up to now is      233.2 secs
+
+     total energy              =     -45.61542023 Ry
+     estimated scf accuracy    <       0.00039624 Ry
+
+     iteration #  5     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  2.48E-06,  avg # of iterations =  4.4
+
+     negative rho (up, down):  2.287E-07 0.000E+00
+
+     total cpu time spent up to now is      266.3 secs
+
+     total energy              =     -45.61550252 Ry
+     estimated scf accuracy    <       0.00000042 Ry
+
+     iteration #  6     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  2.62E-09,  avg # of iterations =  2.5
+
+     negative rho (up, down):  2.045E-07 0.000E+00
+
+     total cpu time spent up to now is      298.2 secs
+
+     total energy              =     -45.61550302 Ry
+     estimated scf accuracy    <       0.00000002 Ry
+
+     iteration #  7     ecut=   200.00 Ry     beta= 0.70
+     Davidson diagonalization with overlap
+     ethr =  1.44E-10,  avg # of iterations =  2.0
+
+     negative rho (up, down):  1.997E-07 0.000E+00
+     Message from routine mbdlib:
+     MBD wavefunction derivatives not yet supported. Performing non-self-consistent MBD calculation upon SCF convergence.
+
+     total cpu time spent up to now is      331.1 secs
+
+     End of self-consistent calculation
+
+     Number of k-points >= 100: set verbosity='high' to print the bands.
+
+     highest occupied, lowest unoccupied level (ev):    -0.6139   -0.4206
+
+!    total energy              =     -45.63749654 Ry
+     estimated scf accuracy    <          7.3E-10 Ry
+
+     The total energy is the sum of the following terms:
+     one-electron contribution =    -505.81235216 Ry
+     hartree contribution      =     256.35154985 Ry
+     xc contribution           =     -14.01098322 Ry
+     ewald contribution        =     217.85628238 Ry
+     Dispersion Correction     =      -0.02199340 Ry
+
+     convergence has been achieved in   7 iterations
+
+     Forces acting on atoms (cartesian axes, Ry/au):
+
+     atom    1 type  1   force =     0.00000000    0.00048566   -0.00000599
+     atom    2 type  1   force =     0.00000000   -0.00002628   -0.00007836
+     atom    3 type  1   force =     0.00000000    0.00002628    0.00007836
+     atom    4 type  1   force =     0.00000000   -0.00048566    0.00000599
+
+     Total force =     0.000697     Total SCF correction =     0.000001
+
+
+     Computing stress (Cartesian axis) and pressure
+
+          total   stress  (Ry/bohr**3)                   (kbar)     P=      -11.33
+  -0.00010565   0.00000000   0.00000000          -15.54        0.00        0.00
+   0.00000000  -0.00010711  -0.00000440            0.00      -15.76       -0.65
+   0.00000000  -0.00000440  -0.00001828            0.00       -0.65       -2.69
+
+
+     Writing all to output data dir ./carbon_calc.save/ :
+     XML data file, charge density, pseudopotentials, collected wavefunctions
+
+     init_run     :     12.65s CPU     13.09s WALL (       1 calls)
+     electrons    :    310.58s CPU    318.08s WALL (       1 calls)
+     forces       :      0.63s CPU      0.64s WALL (       1 calls)
+     stress       :      2.08s CPU      2.14s WALL (       1 calls)
+
+     Called by init_run:
+     wfcinit      :     11.38s CPU     11.72s WALL (       1 calls)
+     potinit      :      0.18s CPU      0.26s WALL (       1 calls)
+     hinit0       :      0.02s CPU      0.03s WALL (       1 calls)
+     tsvdw_pair   :      0.00s CPU      0.00s WALL (       8 calls)
+
+     Called by electrons:
+     c_bands      :    271.68s CPU    278.05s WALL (       7 calls)
+     sum_band     :     35.34s CPU     36.19s WALL (       7 calls)
+     v_of_rho     :      3.50s CPU      3.82s WALL (       8 calls)
+     mix_rho      :      0.03s CPU      0.03s WALL (       7 calls)
+     tsvdw_rhotot :      0.21s CPU      0.29s WALL (       8 calls)
+     tsvdw_screen :      0.63s CPU      0.81s WALL (       8 calls)
+     tsvdw_veff   :      0.01s CPU      0.01s WALL (       8 calls)
+     tsvdw_dveff  :      0.02s CPU      0.02s WALL (       8 calls)
+     tsvdw_energy :      0.07s CPU      0.07s WALL (       8 calls)
+
+     Called by c_bands:
+     init_us_2    :      0.36s CPU      0.39s WALL (    4777 calls)
+     cegterg      :    270.30s CPU    276.30s WALL (    1967 calls)
+
+     Called by *egterg:
+     cdiaghg      :     15.52s CPU     15.84s WALL (   12224 calls)
+     h_psi        :    245.95s CPU    251.52s WALL (   12505 calls)
+     g_psi        :      0.22s CPU      0.22s WALL (   10257 calls)
+
+     Called by h_psi:
+     h_psi:calbec :      5.11s CPU      5.29s WALL (   12505 calls)
+     vloc_psi     :    239.29s CPU    244.63s WALL (   12505 calls)
+                                        0.00s GPU  (   12505 calls)
+     add_vuspsi   :      1.21s CPU      1.25s WALL (   12505 calls)
+
+     General routines
+     calbec       :      7.44s CPU      7.71s WALL (   17282 calls)
+     fft          :      0.09s CPU      0.10s WALL (      87 calls)
+     ffts         :      0.01s CPU      0.01s WALL (       7 calls)
+     fftw         :    271.08s CPU    277.23s WALL (  487572 calls)
+
+     Parallel routines
+
+     PWSCF        :   7m19.43s CPU   7m38.60s WALL
+
+
+   This run was terminated on:  10:42:27   9Sep2026            
+
+=------------------------------------------------------------------------------=
+   JOB DONE.
+=------------------------------------------------------------------------------=

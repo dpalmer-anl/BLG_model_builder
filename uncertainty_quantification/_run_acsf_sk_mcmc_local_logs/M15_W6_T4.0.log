@@ -1,0 +1,40 @@
+=== [187/187] /home/dpalmer/miniconda3/envs/blg_uq/bin/python run_MCMC.py -m ACSF_hoppings_sk -M 15 -W 6 -B 4.0 ===
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 7.12s
+hopping  MAE from best fit = 0.0034440690605294266
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004351584969560136)}
+[timing] get_C0 (best-fit cost eval): 0.01s
+C0 (weighted SSE at best fit): 0.011875895371055578
+T = T_weight * C0 / n_params: 0.00022620753087724911
+running MCMC for ACSF_hoppings_sk_M_15_W_6
+nwalkers = 420
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000
+Traceback (most recent call last):
+  File "/mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/run_MCMC.py", line 16, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/c/Users/Daniel/Documents/research/BLG_model_builder/src/EMCEE_generate_ensemble.py", line 1161, in main
+    ensemble_samples, acceptance_fraction = get_MCMC_ensemble(
+                                            ~~~~~~~~~~~~~~~~~^
+        xdata_train, ydata_train, Temperature, calc, w0,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+        n_walkers_min=args.n_walkers_min,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/mnt/c/Users/Daniel/Documents/research/BLG_model_builder/src/EMCEE_generate_ensemble.py", line 825, in get_MCMC_ensemble
+    sampler.run_mcmc(theta_walkers, nsteps, progress=False)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dpalmer/miniconda3/envs/blg_uq/lib/python3.14/site-packages/emcee/ensemble.py", line 450, in run_mcmc
+    for results in self.sample(initial_state, iterations=nsteps, **kwargs):
+                   ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dpalmer/miniconda3/envs/blg_uq/lib/python3.14/site-packages/emcee/ensemble.py", line 386, in sample
+    self.backend.grow(iterations, state.blobs)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/dpalmer/miniconda3/envs/blg_uq/lib/python3.14/site-packages/emcee/backends/backend.py", line 175, in grow
+    a = np.empty((i, self.nwalkers, self.ndim), dtype=self.dtype)
+numpy._core._exceptions._ArrayMemoryError: Unable to allocate 13.1 GiB for an array with shape (20000, 420, 210) and data type float64

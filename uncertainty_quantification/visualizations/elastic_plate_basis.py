@@ -126,15 +126,82 @@ def out_of_plane(
     return out_plane_sin, out_plane_cos
 
 
+def _reciprocal_q(L_AA: float) -> float:
+    """Moiré reciprocal scale ``q = 4π / (√3 L_AA)`` in 1/m (``L_AA`` in Å)."""
+    L_AA_m = float(L_AA) * 1e-10
+    return 4.0 * np.pi / np.sqrt(3.0) / L_AA_m
+
+
+def _star_G_vectors(L_AA: float) -> list[np.ndarray]:
+    """Three first-star moiré reciprocal vectors ``Gᵢ`` (1/m), as in :func:`out_of_plane`."""
+    q = _reciprocal_q(L_AA)
+    b1 = np.array([0.0, 1.0])
+    b2 = np.array([np.sqrt(3) / 2, -0.5])
+
+    def G(m: int, n: int) -> np.ndarray:
+        return q * (m * b1 + n * b2)
+
+    return [G(1, 0), G(-1, -1), G(0, 1)]
+
+
 def _mode1_G_and_dirs(L_AA: float) -> tuple[np.ndarray, np.ndarray]:
     """Mode-1 reciprocal vector ``G`` (1/m) and in-plane direction ``A1`` (unit)."""
-    L_AA_m = float(L_AA) * 1e-10
-    q = 4.0 * np.pi / np.sqrt(3.0) / L_AA_m
-    b1 = np.array([0.0, 1.0])
-    G = q * b1  # G(1, 0)
+    G = _star_G_vectors(L_AA)[0]  # G(1, 0)
     a1 = np.array([1.0, 0.0])
     A1 = -a1 / np.linalg.norm(a1)
     return G, A1
+
+
+def outofplane_basis_w(
+    x: np.ndarray,
+    y: np.ndarray,
+    L_AA: float,
+    *,
+    C: np.ndarray | float | None = None,
+    D: np.ndarray | float = 0.0,
+    num_mode: int = 3,
+) -> np.ndarray:
+    """Out-of-plane height from the elastic-plate Fourier basis (Å).
+
+    Matches ``Elastic_basis_Dan/basis_coeff.py`` / ``document.pdf``::
+
+        w(r) = Σ_{k=1}^{num_mode} [ C_k sin(G_k·r) + D_k cos(G_k·r) ]
+
+    with the same first-star ``G_k`` and metre-scaled ``r``.  Scalar ``C``/``D``
+    broadcast to all modes (C₃-symmetric equal-coefficient field).
+    """
+    x = np.asarray(x, dtype=float).ravel()
+    y = np.asarray(y, dtype=float).ravel()
+    G_vectors = _star_G_vectors(L_AA)
+    n = min(int(num_mode), len(G_vectors))
+
+    if C is None:
+        C_arr = np.zeros(n, dtype=float)
+    else:
+        C_arr = np.broadcast_to(np.asarray(C, dtype=float), (n,)).copy()
+    D_arr = np.broadcast_to(np.asarray(D, dtype=float), (n,)).copy()
+
+    w = np.zeros(len(x), dtype=float)
+    for i in range(len(x)):
+        r = np.array([x[i], y[i]]) / 1e10
+        for k in range(n):
+            dot = float(np.dot(G_vectors[k], r))
+            w[i] += float(C_arr[k]) * np.sin(dot) + float(D_arr[k]) * np.cos(dot)
+    return w
+
+
+def outofplane_star_uz(
+    x: np.ndarray,
+    y: np.ndarray,
+    L_AA: float,
+    *,
+    D: float = 0.0,
+) -> np.ndarray:
+    """C₃-symmetric OOP field ``w = D Σᵢ cos(Gᵢ·r)`` (Å); ``C_k = 0``.
+
+    Convenience wrapper around :func:`outofplane_basis_w`.
+    """
+    return outofplane_basis_w(x, y, L_AA, C=0.0, D=float(D), num_mode=3)
 
 
 def mode1_displacements(
@@ -151,6 +218,10 @@ def mode1_displacements(
 
     * in-plane (coefficient ``A``): ``u = A · A₁ · sin(G₁ · r)``
     * out-of-plane (coefficient ``D``): ``w = D · cos(G₁ · r)``
+
+    For the full first-star out-of-plane field
+    ``w = D Σᵢ cos(Gᵢ·r)``, use :func:`outofplane_star_uz` /
+    :func:`apply_elastic_plate_corrugation` instead.
 
     Returns ``(ux, uy, uz)`` in Å, each shape ``(N,)``.
     """
@@ -169,15 +240,111 @@ def mode1_displacements(
     return ux, uy, uz
 
 
+def _split_layers(atoms, pos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return boolean masks ``(bot, top)`` from ``mol-id`` or mean ``z``."""
+    if atoms.has("mol-id"):
+        mol = np.asarray(atoms.get_array("mol-id"))
+        bot = mol == 1
+        top = mol == 2
+        if int(np.count_nonzero(top)) == 0 or int(np.count_nonzero(bot)) == 0:
+            z_mean = float(np.mean(pos[:, 2]))
+            bot = pos[:, 2] <= z_mean
+            top = ~bot
+    else:
+        z_mean = float(np.mean(pos[:, 2]))
+        bot = pos[:, 2] <= z_mean
+        top = ~bot
+    if int(np.count_nonzero(top)) < 1 or int(np.count_nonzero(bot)) < 1:
+        raise ValueError("Need atoms in both layers to apply corrugation")
+    return bot, top
+
+
+def _local_seps(pos: np.ndarray, cell: np.ndarray, top, bot) -> np.ndarray:
+    """Local top−bottom separation for each top atom (MIC in xy)."""
+    from ase.geometry import find_mic
+
+    top_idx = np.where(top)[0]
+    bot_idx = np.where(bot)[0]
+    local_sep = np.empty(len(top_idx), dtype=float)
+    for i, it in enumerate(top_idx):
+        dvecs = pos[bot_idx] - pos[it]
+        dmic, _ = find_mic(dvecs, cell)
+        j = int(np.argmin(np.linalg.norm(dmic[:, :2], axis=1)))
+        local_sep[i] = float(pos[it, 2] - pos[bot_idx[j], 2])
+    return local_sep
+
+
+def _set_min_sep(pos: np.ndarray, cell: np.ndarray, top, bot, d0: float) -> None:
+    """Rigidly shift layers so **minimum** local top−bottom sep equals ``d0`` (Å)."""
+    local_sep = _local_seps(pos, cell, top, bot)
+    shift = float(d0) - float(np.min(local_sep))
+    top_idx = np.where(top)[0]
+    bot_idx = np.where(bot)[0]
+    pos[top_idx, 2] += 0.5 * shift
+    pos[bot_idx, 2] -= 0.5 * shift
+
+
+def apply_elastic_plate_corrugation(
+    atoms,
+    *,
+    D: float = 0.0,
+    d0: float = 3.39,
+    opposite_layers: bool = True,
+):
+    """Apply first-star elastic-plate corrugation from ``basis_coeff.py``.
+
+    Out-of-plane basis field (``Elastic_basis_Dan/basis_coeff.py``)::
+
+        δw(r) = Σ_{k=1}^{3} [ C_k sin(G_k·r) + D_k cos(G_k·r) ]
+
+    with ``C_k = 0``, ``D_k = D``.  Layers move antisymmetrically by
+    ``±δw/2``, then are rigidly shifted so the **minimum** local interlayer
+    separation equals ``d0`` (default 3.39 Å)::
+
+        sep(r) = d0 + (δw(r) − min δw)
+
+    For the equal-cos star, ``min δw = −1.5 D``, so
+    ``sep = d0 + δw + 1.5 D`` and the top-layer proxy
+    ``2(z − ⟨z⟩)`` recovers that separation field.
+    """
+    out = atoms.copy()
+    pos = np.asarray(out.get_positions(wrap=False), dtype=float)
+    cell = np.asarray(out.get_cell(), dtype=float)
+    L_AA = float(np.linalg.norm(cell[0]))
+    if not np.isfinite(L_AA) or L_AA <= 0.0:
+        raise ValueError(f"Invalid L_AA={L_AA} from cell[0]")
+
+    bot, top = _split_layers(out, pos)
+    # basis_coeff.py: δw = Σ D cos(G_k·r)  (C_k = 0)
+    dw_t = outofplane_basis_w(pos[top, 0], pos[top, 1], L_AA, C=0.0, D=float(D))
+    if opposite_layers:
+        dw_b = outofplane_basis_w(pos[bot, 0], pos[bot, 1], L_AA, C=0.0, D=float(D))
+        pos[top, 2] += 0.5 * dw_t
+        pos[bot, 2] -= 0.5 * dw_b
+    else:
+        pos[top, 2] += dw_t
+
+    _set_min_sep(pos, cell, top, bot, d0)
+    out.set_positions(pos)
+    out.info["D_elastic"] = float(D)
+    out.info["d0"] = float(d0)
+    out.info["A_mode1"] = 0.0
+    out.info["D_mode1"] = float(D)
+    return out
+
+
 def apply_mode1_corrugation(
     atoms,
     *,
     A: float = 0.0,
     D: float = 0.0,
-    d0: float = 3.4,
+    d0: float = 3.39,
     opposite_layers: bool = True,
 ):
-    """Apply mode-1 elastic-plate corrugation to a bilayer ``Atoms`` object.
+    """Apply **single-mode** elastic-plate corrugation (mode 1 only).
+
+    Prefer :func:`apply_elastic_plate_corrugation` for the standard first-star
+    field ``w = D Σᵢ cos(Gᵢ·r)``.
 
     Parameters
     ----------
@@ -188,9 +355,7 @@ def apply_mode1_corrugation(
         Mode-1 in-plane (``A``) and out-of-plane (``D``) amplitudes in Å, as in
         :func:`top_layer_mode1_A_D`.
     d0
-        Target AB-like (minimum) interlayer separation in Å after corrugation.
-        Layers are rigidly shifted so ``min`` local top−bottom separation equals
-        ``d0`` (default 3.4 Å).
+        Target **minimum** interlayer separation in Å after corrugation.
     opposite_layers
         If True (default), bottom layer gets ``−(ux,uy,uz)`` so the relative
         field is twice the single-layer amplitude (standard continuum TBLG).
@@ -207,21 +372,7 @@ def apply_mode1_corrugation(
     if not np.isfinite(L_AA) or L_AA <= 0.0:
         raise ValueError(f"Invalid L_AA={L_AA} from cell[0]")
 
-    if out.has("mol-id"):
-        mol = np.asarray(out.get_array("mol-id"))
-        bot = mol == 1
-        top = mol == 2
-        if int(np.count_nonzero(top)) == 0 or int(np.count_nonzero(bot)) == 0:
-            z_mean = float(np.mean(pos[:, 2]))
-            bot = pos[:, 2] <= z_mean
-            top = ~bot
-    else:
-        z_mean = float(np.mean(pos[:, 2]))
-        bot = pos[:, 2] <= z_mean
-        top = ~bot
-
-    if int(np.count_nonzero(top)) < 1 or int(np.count_nonzero(bot)) < 1:
-        raise ValueError("Need atoms in both layers to apply corrugation")
+    bot, top = _split_layers(out, pos)
 
     # Evaluate mode field on each layer's reference (x, y).
     ux_t, uy_t, uz_t = mode1_displacements(
@@ -239,23 +390,7 @@ def apply_mode1_corrugation(
         pos[bot, 1] -= uy_b
         pos[bot, 2] -= uz_b
 
-    # Local interlayer separations: each top atom vs nearest bottom atom in xy.
-    top_idx = np.where(top)[0]
-    bot_idx = np.where(bot)[0]
-    from ase.geometry import find_mic
-
-    local_sep = np.empty(len(top_idx), dtype=float)
-    for i, it in enumerate(top_idx):
-        dvecs = pos[bot_idx] - pos[it]
-        dmic, _ = find_mic(dvecs, cell)
-        j = int(np.argmin(np.linalg.norm(dmic[:, :2], axis=1)))
-        local_sep[i] = float(pos[it, 2] - pos[bot_idx[j], 2])
-
-    min_sep = float(np.min(local_sep))
-    shift = float(d0) - min_sep
-    # Expand/contract interlayer gap rigidly so AB-like (min) sep == d0.
-    pos[top_idx, 2] += 0.5 * shift
-    pos[bot_idx, 2] -= 0.5 * shift
+    _set_min_sep(pos, cell, top, bot, d0)
 
     out.set_positions(pos)
     out.info["A_mode1"] = float(A)

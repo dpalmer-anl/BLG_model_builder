@@ -1,0 +1,49 @@
+&control 
+   calculation = 'scf' 
+   restart_mode='from_scratch',
+   prefix='carbon_calc',
+   tstress = .true.
+   tprnfor = .true.
+   pseudo_dir = '/u/dpalmer3/qe-7.5/pseudo',
+   outdir= './' 
+
+/
+&system
+    ibrav           = 0
+    nat             = 4
+    ntyp            = 1
+    nbnd          = 32
+    occupations     = 'fixed'
+    smearing        = 'mv'
+    degauss         = 0.02
+    ecutwfc         = 200.0
+    ecutrho         = 500.0
+    input_dft = 'rvv10'
+
+/
+
+&electrons
+        conv_thr        = 1.0d-8
+
+/
+
+&ions
+
+/
+
+
+/
+
+CELL_PARAMETERS angstrom
+    2.4694 0.0 0.0
+    1.2347 2.1385631321052925 0.0
+    0.0 0.0 20.0
+ATOMIC_SPECIES
+C   12.01   C.pbe-n-kjpaw_psl.1.0.0.UPF
+ATOMIC_POSITIONS angstrom
+        C      0.0 0.0 8.325
+        C      2.4694 1.4257087547368619 8.325
+        C      1.2347 1.4257087547368616 11.675
+        C      2.4694000000000003 0.7128543773684308 11.675
+K_POINTS automatic
+19 19 1 1 1 1

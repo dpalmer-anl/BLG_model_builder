@@ -1,0 +1,79 @@
+[EMCEE] data_split_seed=42
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] starting get_MCMC_inputs ...
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 3.21s
+hopping  MAE from best fit = 0.008280442937998116
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.00034295882120894924)}
+[timing] get_C0 (best-fit cost eval): 0.01s
+C0 (weighted SSE at best fit): 0.0004518532018697923
+T = T_weight * C0 / n_params: 0.0001581486206544273
+running MCMC for LETB
+nwalkers = 100
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+[timing] get_MCMC_inputs: 3.22s
+[timing] get_MCMC_inputs: 3.22s
+hopping  MAE from best fit = 0.008280442937998116
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.00034295882120894924)}
+[timing] get_C0 (best-fit cost eval): 0.01s
+hopping  MAE from best fit = 0.008280442937998116
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.00034295882120894924)}
+[timing] get_C0 (best-fit cost eval): 0.01s
+C0 (weighted SSE at best fit): 0.0004518532018697923
+T = T_weight * C0 / n_params: 0.00022592660093489616
+running MCMC for LETB
+nwalkers = 100
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+C0 (weighted SSE at best fit): 0.0004518532018697923
+T = T_weight * C0 / n_params: 0.00033888990140234425
+running MCMC for LETB
+nwalkers = 100
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 2000
+[timing] sampler.run_mcmc: 525.33s total  |  0.26s/step  |  ~2.6ms per walker eval
+Mean acceptance fraction: 0.04687500
+Shape of ensemble = (10000, 20)
+[timing] get_MCMC_ensemble: 525.38s
+[checkpoint] saving ensemble (no predictions yet) → ensembles/LETB/LETB_ensemble_T_10.0.pkl
+[checkpoint] done
+getting ypred samples
+[evaluate_ensemble] evaluating test set only (use --eval-full to also evaluate the full dataset).
+starting walkers
+running 2000
+[timing] sampler.run_mcmc: 532.09s total  |  0.27s/step  |  ~2.7ms per walker eval
+Mean acceptance fraction: 0.04537000
+Shape of ensemble = (10000, 20)
+[timing] get_MCMC_ensemble: 532.12s
+[checkpoint] saving ensemble (no predictions yet) → ensembles/LETB/LETB_ensemble_T_7.0.pkl
+[checkpoint] done
+getting ypred samples
+[evaluate_ensemble] evaluating test set only (use --eval-full to also evaluate the full dataset).
+starting walkers
+running 2000
+[timing] sampler.run_mcmc: 533.74s total  |  0.27s/step  |  ~2.7ms per walker eval
+Mean acceptance fraction: 0.05050000
+Shape of ensemble = (10000, 20)
+[timing] get_MCMC_ensemble: 533.77s
+[checkpoint] saving ensemble (no predictions yet) → ensembles/LETB/LETB_ensemble_T_15.0.pkl
+[checkpoint] done
+getting ypred samples
+[evaluate_ensemble] evaluating test set only (use --eval-full to also evaluate the full dataset).
+shape of cleaned hopping ensemble =  (10000, 20)
+[timing] evaluate_ensemble: 19.47s
+[timing] MCMC + evaluate_ensemble + pool teardown: 545.17s
+total time = 545.1755566596985
+saving model (with predictions) → ensembles/LETB/LETB_ensemble_T_10.0.pkl
+shape of cleaned hopping ensemble =  (10000, 20)
+[timing] evaluate_ensemble: 20.10s
+[timing] MCMC + evaluate_ensemble + pool teardown: 552.43s
+total time = 552.4344136714935
+saving model (with predictions) → ensembles/LETB/LETB_ensemble_T_7.0.pkl
+shape of cleaned hopping ensemble =  (10000, 20)
+[timing] evaluate_ensemble: 21.35s
+[timing] MCMC + evaluate_ensemble + pool teardown: 555.36s
+total time = 555.3571088314056
+saving model (with predictions) → ensembles/LETB/LETB_ensemble_T_15.0.pkl
+ALL_DONE

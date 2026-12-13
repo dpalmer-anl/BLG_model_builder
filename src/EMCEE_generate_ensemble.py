@@ -166,6 +166,30 @@ def evaluate_ensemble(ensemble_samples, x, y, model, pool=None, dataset_id="full
         else:
             theta = ensemble_samples[key]
 
+        if (
+            key in ("hopping", "hoppings")
+            and getattr(model.get(key), "fit_kind", None) == "acsf_linear"
+        ):
+            X = _stack_descriptor_blocks(x[key])
+            th = np.asarray(theta, dtype=float)
+            if (
+                X is not None
+                and th.ndim == 2
+                and X.shape[1] == th.shape[1]
+            ):
+                preds = X @ th.T
+                ypreds = np.ascontiguousarray(preds.T)
+                nan_ind = np.isnan(ypreds).any(axis=1) if ypreds.ndim > 1 else np.isnan(ypreds)
+                ypred_samples[key] = ypreds[~nan_ind]
+                clean_ensemble_samples[key] = ensemble_samples[key][~nan_ind]
+                if verbose:
+                    print(
+                        f"  [evaluate_ensemble] {key} ({dataset_id}): "
+                        f"stacked {X.shape} @ {th.shape}",
+                        flush=True,
+                    )
+                continue
+
         if pool is not None:
             tasks = [(dataset_id, key, theta[n, :]) for n in range(theta.shape[0])]
             n_tasks = len(tasks)
@@ -481,6 +505,75 @@ def get_residual_error(ydata, ypred, key, ydata_forces=None, ypred_forces=None):
         return get_residual_error_hopping(ydata, ypred)
 
 
+_HOPPING_STACK_CACHE = {}
+_DESCRIPTOR_STACK_CACHE = {}
+
+
+def _stack_descriptor_blocks(x_key):
+    """Vstack list-of-block hopping descriptors to ``(n_obs, n_feat)``."""
+    if not isinstance(x_key, list):
+        xa = np.asarray(x_key)
+        if xa.ndim == 2 and xa.size > 0 and xa.dtype != object:
+            return np.asarray(xa, dtype=float)
+        return None
+    cache_key = id(x_key)
+    hit = _DESCRIPTOR_STACK_CACHE.get(cache_key)
+    if hit is not None:
+        return hit
+    blocks = []
+    n_feat = None
+    for xb in x_key:
+        xa = np.asarray(xb, dtype=float)
+        if xa.size == 0:
+            continue
+        if xa.ndim != 2:
+            return None
+        if n_feat is None:
+            n_feat = int(xa.shape[1])
+        elif int(xa.shape[1]) != n_feat:
+            return None
+        blocks.append(xa)
+    if not blocks:
+        return None
+    X = np.ascontiguousarray(np.vstack(blocks), dtype=float)
+    _DESCRIPTOR_STACK_CACHE[cache_key] = X
+    return X
+
+
+def _stacked_hopping_xy(x_key, y_obs):
+    """Aligned stacked descriptors and hopping targets, or None if ragged."""
+    cache_key = (id(x_key), id(y_obs))
+    hit = _HOPPING_STACK_CACHE.get(cache_key)
+    if hit is not None:
+        return hit
+    if not isinstance(x_key, list) or not isinstance(y_obs, list):
+        return None
+    if len(x_key) != len(y_obs):
+        return None
+    xs = []
+    ys = []
+    n_feat = None
+    for xb, yb in zip(x_key, y_obs):
+        xa = np.asarray(xb, dtype=float)
+        ya = np.asarray(yb, dtype=float).ravel()
+        if xa.size == 0 and ya.size == 0:
+            continue
+        if xa.ndim != 2 or xa.shape[0] != ya.size:
+            return None
+        if n_feat is None:
+            n_feat = int(xa.shape[1])
+        elif int(xa.shape[1]) != n_feat:
+            return None
+        xs.append(xa)
+        ys.append(ya)
+    if not xs:
+        return None
+    X = np.ascontiguousarray(np.vstack(xs), dtype=float)
+    y = np.ascontiguousarray(np.concatenate(ys), dtype=float)
+    _HOPPING_STACK_CACHE[cache_key] = (X, y)
+    return X, y
+
+
 def _sse_hopping(ydata, ypred):
     if isinstance(ydata, list):
         if not isinstance(ypred, list) or len(ypred) != len(ydata):
@@ -520,14 +613,32 @@ def weighted_cost(key, partial_theta, x_key, y, model_block, weights):
     """Return w * SSE contribution for one model block (energy+forces together when applicable)."""
     ydict = y if isinstance(y, dict) else {"energy": y}
     y_obs = ydict[key] if key in ydict else y
+    w_key = _component_weight(weights, key)
+
+    if key in ("hopping", "hoppings"):
+        stacked = _stacked_hopping_xy(x_key, y_obs)
+        if stacked is not None:
+            X, yflat = stacked
+            if getattr(model_block, "fit_kind", None) == "acsf_linear":
+                w = np.asarray(partial_theta, dtype=float).ravel()
+                if X.shape[1] != w.size:
+                    return np.inf
+                pr = X @ w
+            else:
+                ypred = get_prediction(model_block, X, partial_theta)
+                if _prediction_has_nonfinite(ypred):
+                    return np.inf
+                pr = np.asarray(ypred, dtype=float).ravel()
+            if pr.size != yflat.size:
+                return np.inf
+            sse = float(np.nansum((yflat - pr) ** 2))
+            return np.inf if not np.isfinite(sse) else w_key * sse
 
     ypred = get_prediction(model_block, x_key, partial_theta)
     ypred_e, ypred_f = _split_energy_forces(ypred)
 
     if ypred_e is None or _prediction_has_nonfinite(ypred_e):
         return np.inf
-
-    w_key = _component_weight(weights, key)
 
     y_f = ydict.get("forces") if isinstance(y, dict) else None
 
@@ -1159,8 +1270,23 @@ descriptor), e.g. ensemble directories under
     print(f"saving model (with predictions) → {filename}")
     if os.path.exists(filename):
         os.remove(filename)
-    with open(filename, "wb") as file:
-        pickle.dump(ensemble_dict, file)
+    try:
+        with open(filename, "wb") as file:
+            pickle.dump(ensemble_dict, file, protocol=pickle.HIGHEST_PROTOCOL)
+    except OSError as exc:
+        print(
+            f"  pickle dump failed ({exc}); retrying without xdata/xdata_test",
+            flush=True,
+        )
+        slim = {
+            k: v
+            for k, v in ensemble_dict.items()
+            if k not in ("xdata", "xdata_test")
+        }
+        if os.path.exists(filename):
+            os.remove(filename)
+        with open(filename, "wb") as file:
+            pickle.dump(slim, file, protocol=pickle.HIGHEST_PROTOCOL)
 
     """mean_ypred = np.mean(ypred_samples["energy"], axis=0)
     std_ypred = np.std(ypred_samples["energy"], axis=0)

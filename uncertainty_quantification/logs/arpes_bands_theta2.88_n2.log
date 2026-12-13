@@ -1,0 +1,30 @@
+GPU not available, using CPU instead
+
+TB model: ACSF_hoppings_sk_M_9_W_6  (M=9, W=6, r_cut=6.0 Å)
+  Default T = 0.25 (min miscalibration_area in calibration_metrics/calibration_ACSF_hoppings_sk_M_9_W_6_mcmc_hopping.npz)
+TB ensemble pickle: ensembles/ACSF_hoppings_sk_M_9_W_6/ACSF_hoppings_sk_M_9_W_6_ensemble_T_0.25.pkl  (T=0.25)
+TB ensemble (seed=0): 10017 members × 126 features
+
+Models: ['POD_energy_POD_index_15_8bb97b2162397248']
+
+ARPES ky-path: kx = kz = 0, ky = 1.4–1.9 Å⁻¹ (50 points, Cartesian)
+  energy window: |E − E_F| ≤ 2 eV
+
+============================================================
+ Model: POD_energy_POD_index_15_8bb97b2162397248
+============================================================
+  Default T = 0.1 (min miscalibration_area in calibration_metrics/calibration_POD_energy_POD_index_15_8bb97b2162397248_mcmc_energy.npz)
+  POD ensemble T = 0.1 (trajectory directory key)
+  Found 500 trajectory file(s); 10017 TB ensemble samples available.
+  Pairing 2 traj(s) to matching TB sample indices (--max-samples=2).
+  sample 0000  traj=POD_energy_POD_index_15_8bb97b2162397248_T0.1_theta2.88deg_sample0000.traj + TB[0] …  done  evals=(50, 240)  evecs=(50, 1588, 240)  E_F=-0.4163 eV  → sample0000.npz
+  sample 0001  traj=POD_energy_POD_index_15_8bb97b2162397248_T0.1_theta2.88deg_sample0001.traj + TB[1] …  done  evals=(50, 242)  evecs=(50, 1588, 242)  E_F=-0.4177 eV  → sample0001.npz
+Traceback (most recent call last):
+  File "/mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/run_uq_propagation_bands.py", line 1161, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/run_uq_propagation_bands.py", line 1153, in main
+    f"(already existed), {n_work - n_done - n_skipped} failed.",
+                          ^^^^^^
+NameError: name 'n_work' is not defined
+ERROR conda.cli.main_run:execute(127): `conda run python run_uq_propagation_bands.py --models POD_energy_POD_index_15_8bb97b2162397248 --tb-model ACSF_hoppings_sk_M_9_W_6 --twist-angle 2.88 --arpes-ky-path --save-eigenvectors --energy-window-ev 2.0 --compressed --output-dir bands/arpes_band_gap --max-samples 2` failed. (See above for error)

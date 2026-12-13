@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from datetime import datetime
 import glob
 import os
@@ -11,6 +12,7 @@ from blg_model_builder.ensemble_io import (
     DEFAULT_CALIBRATION_METRICS_DIR,
     load_metrics_npz,
     metrics_npz_path,
+    optimal_temperature_miscalibration,
     resolve_ensemble_pickle,
 )
 from blg_model_builder.pod_model_selection import (
@@ -28,6 +30,10 @@ from run_uq_propagation_relaxation import (
     DEFAULT_RELAX_MAXITER as RELAX_DEFAULT_MAXITER,
     DEFAULT_RELAX_MIN_STYLE as RELAX_DEFAULT_MIN_STYLE,
     pending_relaxation_sample_indices,
+)
+from run_cv_uq_propagation_relaxation import (
+    DEFAULT_ENSEMBLE_NAME as CV_RELAX_ENSEMBLE_NAME,
+    DEFAULT_TEMPERATURE_LABEL as CV_RELAX_TEMPERATURE_LABEL,
 )
 from uq_model_runtime import (
     pod_ensemble_name_for_extep_ilp,
@@ -109,6 +115,7 @@ def _relaxation_job_pending_count(
     model_name: str,
     twist_angle: float,
     *,
+    temperature: float | None = None,
     n_samples: int = RELAX_DEFAULT_N_SAMPLES,
     output_dir: str = RELAX_DEFAULT_OUTPUT_DIR,
     ensemble_dir: str = "ensembles",
@@ -118,21 +125,25 @@ def _relaxation_job_pending_count(
     """
     Return ``(n_pending, temperature_label)`` for a relaxation job.
 
-    Uses the same default temperature resolution as
-    ``run_uq_propagation_relaxation.py`` (min miscalibration-area T).
+    If ``temperature`` is given, use it directly (no ensemble pickle needed).
+    Otherwise resolve T like ``run_uq_propagation_relaxation.py`` (min
+    miscalibration-area T, which requires ensemble pickles on disk).
     Pending = missing traj, or existing final frame above ``ftol``.
     """
-    ensemble_model = model_name
-    if str(model_name).startswith("POD+extep+ILP"):
-        ensemble_model = pod_ensemble_name_for_extep_ilp(model_name)
-    elif str(model_name).startswith("POD+LJ_continuum"):
-        ensemble_model = pod_ensemble_name_for_lj_continuum(model_name)
-    _pkl, t_used = resolve_ensemble_pickle(
-        ensemble_model,
-        ensemble_dir,
-        temperature=None,
-        calibration_metrics_dir=calibration_metrics_dir,
-    )
+    if temperature is not None:
+        t_used = float(temperature)
+    else:
+        ensemble_model = model_name
+        if str(model_name).startswith("POD+extep+ILP"):
+            ensemble_model = pod_ensemble_name_for_extep_ilp(model_name)
+        elif str(model_name).startswith("POD+LJ_continuum"):
+            ensemble_model = pod_ensemble_name_for_lj_continuum(model_name)
+        _pkl, t_used = resolve_ensemble_pickle(
+            ensemble_model,
+            ensemble_dir,
+            temperature=None,
+            calibration_metrics_dir=calibration_metrics_dir,
+        )
     t_label = f"{t_used:g}"
     pending = pending_relaxation_sample_indices(
         output_dir,
@@ -145,11 +156,77 @@ def _relaxation_job_pending_count(
     return len(pending), t_label
 
 
+def _ensure_mcmc_calibration_metrics(
+    model_name: str,
+    *,
+    metrics_dir: str = DEFAULT_CALIBRATION_METRICS_DIR,
+    ensemble_dir: str = "ensembles",
+    target: str = "energy",
+) -> str:
+    """Ensure MCMC calibration NPZ exists; compute via ``plot_bayes_factor`` if needed.
+
+    Returns the metrics NPZ path.  Requires ensemble pickles under ``ensemble_dir``
+    when computing from scratch (e.g. on campuscluster).
+    """
+    metrics_path = metrics_npz_path(metrics_dir, model_name, "mcmc", target)
+    t_opt = optimal_temperature_miscalibration(
+        model_name, metrics_dir, "mcmc", target,
+    )
+    if os.path.isfile(metrics_path) and t_opt is not None:
+        return metrics_path
+
+    reason = (
+        "missing" if not os.path.isfile(metrics_path)
+        else "no finite miscalibration_area"
+    )
+    print(
+        f"[relaxation] calibration metrics {reason} for {model_name} "
+        f"({metrics_path}); running plot_bayes_factor.py --calculate …",
+        flush=True,
+    )
+    cmd = [
+        sys.executable,
+        os.path.join("visualizations", "plot_bayes_factor.py"),
+        "--calculate",
+        "--auto-discover",
+        "--technique",
+        "mcmc",
+        "--target",
+        str(target),
+        "--models",
+        str(model_name),
+        "--metrics-dir",
+        str(metrics_dir),
+        "--ensemble-dir",
+        str(ensemble_dir),
+    ]
+    print(f"[relaxation] {' '.join(cmd)}", flush=True)
+    subprocess.check_call(cmd)
+
+    if not os.path.isfile(metrics_path):
+        raise FileNotFoundError(
+            f"[relaxation] plot_bayes_factor.py --calculate finished but "
+            f"{metrics_path!r} was not written (check ensembles for "
+            f"{model_name!r} under {ensemble_dir!r})."
+        )
+    t_opt = optimal_temperature_miscalibration(
+        model_name, metrics_dir, "mcmc", target,
+    )
+    if t_opt is None:
+        raise RuntimeError(
+            f"[relaxation] {metrics_path!r} exists but has no finite "
+            f"miscalibration_area grid for {model_name!r}."
+        )
+    return metrics_path
+
+
 def collect_pod_mcmc_tasks(
     model_name: str,
     pod_index_array,
     t_weight_array,
     *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
     skip_existing: bool = True,
 ) -> list[str]:
     """Build run_MCMC.py shell commands for every (pod_index, temperature) pair."""
@@ -158,9 +235,15 @@ def collect_pod_mcmc_tasks(
         for tw in t_weight_array:
             if skip_existing and _pod_ensemble_pkl_exists(model_name, pod_index, tw):
                 continue
-            tasks.append(
-                f"python run_MCMC.py -m {model_name} --POD-index {pod_index} -B {tw}"
+            cmd = (
+                f"python run_MCMC.py -m {model_name} "
+                f"--POD-index {int(pod_index)} -B {tw}"
             )
+            if n_steps is not None:
+                cmd += f" --n-steps {int(n_steps)}"
+            if burnin is not None:
+                cmd += f" --burnin {int(burnin)}"
+            tasks.append(cmd)
     return tasks
 
 
@@ -206,12 +289,37 @@ def _acsf_ensemble_pkl_exists(model_name: str, M: int, W: int, tw: float) -> boo
     return bool(glob.glob(pattern))
 
 
+def _acsf_split_seed_ensemble_pkl_exists(
+    model_name: str,
+    M: int,
+    W: int,
+    tw: float,
+    seed: int,
+) -> bool:
+    """True if an ACSF ensemble exists for (M, W, T, data-split seed).
+
+    Seed ``42`` uses the default ensemble path (no ``split_seed_*`` subdir);
+    other seeds live under ``ensembles/<name>/split_seed_<seed>/``.
+    """
+    ensemble_name = f"{model_name}_M_{int(M)}_W_{int(W)}"
+    fname = f"{ensemble_name}_ensemble_T_{tw}.pkl"
+    if int(seed) == 42:
+        path = os.path.join("ensembles", ensemble_name, fname)
+    else:
+        path = os.path.join(
+            "ensembles", ensemble_name, f"split_seed_{int(seed)}", fname
+        )
+    return os.path.isfile(path)
+
+
 def collect_acsf_sk_mcmc_tasks(
     model_name: str,
     M: int,
     W: int,
     t_weight_array,
     *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
     skip_existing: bool = True,
 ) -> list[str]:
     """Build run_MCMC.py commands for one (M, W) over all temperatures."""
@@ -219,9 +327,39 @@ def collect_acsf_sk_mcmc_tasks(
     for tw in t_weight_array:
         if skip_existing and _acsf_ensemble_pkl_exists(model_name, M, W, tw):
             continue
-        tasks.append(
+        cmd = (
             f"python run_MCMC.py -m {model_name} -M {int(M)} -W {int(W)} -B {tw}"
         )
+        if n_steps is not None:
+            cmd += f" --n-steps {int(n_steps)}"
+        if burnin is not None:
+            cmd += f" --burnin {int(burnin)}"
+        tasks.append(cmd)
+    return tasks
+
+
+def collect_acsf_sk_split_seed_mcmc_tasks(
+    model_name: str,
+    M: int,
+    W: int,
+    t_weight_array,
+    seed_array,
+    *,
+    skip_existing: bool = True,
+) -> list[str]:
+    """Build ``run_MCMC.py`` commands for every (seed, temperature) pair."""
+    tasks = []
+    for seed in seed_array:
+        seed_i = int(seed)
+        for tw in t_weight_array:
+            if skip_existing and _acsf_split_seed_ensemble_pkl_exists(
+                model_name, M, W, tw, seed_i
+            ):
+                continue
+            tasks.append(
+                f"python run_MCMC.py -m {model_name} -M {int(M)} -W {int(W)} "
+                f"-B {tw} --data-split-seed {seed_i}"
+            )
     return tasks
 
 
@@ -232,6 +370,8 @@ def submit_acsf_sk_mcmc_jobs(
     t_weight_array,
     batch_options: dict,
     *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
     nmax_tasks: int = 64,
     submit_fn=None,
     skip_existing: bool = False,
@@ -259,6 +399,8 @@ def submit_acsf_sk_mcmc_jobs(
                 M,
                 W,
                 t_weight_array,
+                n_steps=n_steps,
+                burnin=burnin,
                 skip_existing=skip_existing,
             )
             if not tasks:
@@ -287,7 +429,7 @@ def submit_acsf_sk_mcmc_jobs(
                 )
             print(
                 f"[submit_acsf_sk_mcmc_jobs] {tag}: {len(tasks)} temperature(s), "
-                f"ntasks={ntasks}, file={task_file}",
+                f"ntasks={ntasks}, n_steps={n_steps}, file={task_file}",
                 flush=True,
             )
             submit_fn(executable, opts)
@@ -302,12 +444,78 @@ def submit_acsf_sk_mcmc_jobs(
     return submitted
 
 
+def submit_acsf_sk_split_seed_mcmc_jobs(
+    model_name: str,
+    M: int,
+    W: int,
+    t_weight_array,
+    seed_array,
+    batch_options: dict,
+    *,
+    nmax_tasks: int = 64,
+    submit_fn=None,
+    skip_existing: bool = True,
+) -> int:
+    """Submit one Slurm job for split-seed ACSF MCMC; (seed, T) run via srun.
+
+    Each task is ``run_MCMC.py ... --data-split-seed <seed> -B <T>``.  Tasks
+    are written to a task file and launched in parallel through
+    :mod:`run_mcmc_task_runner` (same pattern as :func:`submit_acsf_sk_mcmc_jobs`).
+
+    Returns the number of jobs submitted (0 or 1).
+    """
+    if submit_fn is None:
+        submit_fn = submit_batch_file_uiuc_cc
+
+    tasks = collect_acsf_sk_split_seed_mcmc_tasks(
+        model_name,
+        M,
+        W,
+        t_weight_array,
+        seed_array,
+        skip_existing=skip_existing,
+    )
+    if not tasks:
+        print(
+            f"[submit_acsf_sk_split_seed_mcmc_jobs] skip "
+            f"{model_name} M={int(M)} W={int(W)}: no pending (seed, T) tasks",
+            flush=True,
+        )
+        return 0
+
+    ntasks = min(len(tasks), nmax_tasks)
+    tag = f"{model_name}_M_{int(M)}_W_{int(W)}_splitseed"
+    task_file = write_mcmc_task_file(0, tasks, prefix=tag)
+    opts = batch_options.copy()
+    opts["--ntasks"] = ntasks
+    opts["--cpus-per-task"] = 1
+    opts["--job-name"] = tag
+    opts["--output"] = f"{tag}_%j.log"
+    if ntasks > 1:
+        executable = (
+            f"srun python run_mcmc_task_runner.py --tasks-file {task_file}\n"
+        )
+    else:
+        executable = (
+            f"python run_mcmc_task_runner.py --tasks-file {task_file}\n"
+        )
+    print(
+        f"[submit_acsf_sk_split_seed_mcmc_jobs] {tag}: {len(tasks)} task(s), "
+        f"ntasks={ntasks}, file={task_file}",
+        flush=True,
+    )
+    submit_fn(executable, opts)
+    return 1
+
+
 def submit_pod_mcmc_jobs(
     model_name: str,
     pod_index_array,
     t_weight_array,
     batch_options: dict,
     *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
     njobs: int = 20,
     nmax_tasks: int = 64,
     submit_fn=None,
@@ -327,6 +535,8 @@ def submit_pod_mcmc_jobs(
         model_name,
         pod_index_array,
         t_weight_array,
+        n_steps=n_steps,
+        burnin=burnin,
         skip_existing=skip_existing,
     )
     if not all_tasks:
@@ -336,7 +546,7 @@ def submit_pod_mcmc_jobs(
     job_chunks = partition_tasks_into_jobs(all_tasks, njobs)
     print(
         f"[submit_pod_mcmc_jobs] {len(all_tasks)} tasks -> {len(job_chunks)} job(s) "
-        f"(njobs={njobs}, nmax_tasks={nmax_tasks})",
+        f"(njobs={njobs}, nmax_tasks={nmax_tasks}, n_steps={n_steps})",
         flush=True,
     )
 
@@ -360,6 +570,114 @@ def submit_pod_mcmc_jobs(
         submit_fn(executable, opts)
         submitted += 1
     return submitted
+
+
+def _named_model_ensemble_pkl_exists(model_name: str, tw: float) -> bool:
+    """True if ``ensembles/<model>/<model>_ensemble_T_<tw>.pkl`` exists."""
+    path = os.path.join(
+        "ensembles",
+        model_name,
+        f"{model_name}_ensemble_T_{tw}.pkl",
+    )
+    return os.path.isfile(path)
+
+
+def collect_named_model_mcmc_tasks(
+    model_name: str,
+    t_weight_array,
+    *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
+    n_walkers_min: int | None = None,
+    extra_cli: str = "",
+    skip_existing: bool = True,
+) -> list[str]:
+    """Build ``run_MCMC.py`` commands for one named model over all temperatures."""
+    extra = str(extra_cli or "").strip()
+    tasks = []
+    for tw in t_weight_array:
+        if skip_existing and _named_model_ensemble_pkl_exists(model_name, tw):
+            continue
+        cmd = f"python run_MCMC.py -m {model_name} -B {tw}"
+        if n_steps is not None:
+            cmd += f" --n-steps {int(n_steps)}"
+        if burnin is not None:
+            cmd += f" --burnin {int(burnin)}"
+        if n_walkers_min is not None:
+            cmd += f" --n-walkers-min {int(n_walkers_min)}"
+        if extra:
+            cmd += f" {extra}"
+        tasks.append(cmd)
+    return tasks
+
+
+def submit_named_model_mcmc_jobs(
+    model_name: str,
+    t_weight_array,
+    batch_options: dict,
+    *,
+    n_steps: int | None = None,
+    burnin: int | None = None,
+    n_walkers_min: int | None = None,
+    extra_cli: str = "",
+    nmax_tasks: int = 64,
+    submit_fn=None,
+    skip_existing: bool = True,
+    job_prefix: str | None = None,
+) -> int:
+    """Submit one Slurm job; temperatures run in parallel via ``srun``.
+
+    Writes a task file of ``run_MCMC.py`` commands (one per pending T) and
+    launches ``ntasks = min(n_temps, nmax_tasks)`` Slurm tasks through
+    :mod:`run_mcmc_task_runner`.
+
+    Returns the number of jobs submitted (0 or 1).
+    """
+    if submit_fn is None:
+        submit_fn = submit_batch_file_uiuc_cc
+
+    tasks = collect_named_model_mcmc_tasks(
+        model_name,
+        t_weight_array,
+        n_steps=n_steps,
+        burnin=burnin,
+        n_walkers_min=n_walkers_min,
+        extra_cli=extra_cli,
+        skip_existing=skip_existing,
+    )
+    if not tasks:
+        print(
+            f"[submit_named_model_mcmc_jobs] skip {model_name}: "
+            "no pending temperatures",
+            flush=True,
+        )
+        return 0
+
+    ntasks = min(len(tasks), nmax_tasks)
+    tag = job_prefix or re.sub(r"[^\w.-]+", "_", model_name)
+    task_file = write_mcmc_task_file(0, tasks, prefix=tag)
+    opts = batch_options.copy()
+    opts["--ntasks"] = ntasks
+    opts["--cpus-per-task"] = 1
+    opts["--job-name"] = tag
+    opts["--output"] = f"{tag}_%j.log"
+    if ntasks > 1:
+        executable = (
+            f"srun python run_mcmc_task_runner.py --tasks-file {task_file}\n"
+        )
+    else:
+        executable = (
+            f"python run_mcmc_task_runner.py --tasks-file {task_file}\n"
+        )
+    print(
+        f"[submit_named_model_mcmc_jobs] {model_name}: {len(tasks)} temperature(s), "
+        f"ntasks={ntasks}, n_steps={n_steps}, burnin={burnin}, "
+        f"n_walkers_min={n_walkers_min}, file={task_file}",
+        flush=True,
+    )
+    submit_fn(executable, opts)
+    return 1
+
 
 def submit_batch_file_uiuc_cc(executable,batch_options,
                                  conda_env='blg_uq'):
@@ -443,14 +761,17 @@ def submit_batch_file_aurora(executable,batch_options,
 if __name__=="__main__":
 
     mcmc_uq = False
+    mcmc_split_seed_uq = False
+    mcmc_rebo_kc_uq = False
     cv_uq = False
-    relaxation = False
+    relaxation = True
+    cv_relaxation = False
     lj_substrate_relaxation = False
     allegro_relaxation = False
     band_structure = False
-    mean_relax_tb_uq_bands = True
-    relax_uq_mean_tb_bands = True
-    bands_kgrid = True
+    mean_relax_tb_uq_bands = False
+    relax_uq_mean_tb_bands = False
+    bands_kgrid = False
     arpes_band_gap_comparison = False
     rerelax = False
     batch_options_uiuc_cc= {
@@ -503,69 +824,124 @@ if __name__=="__main__":
     tb_model = ['MK','popov','LETB']
     calc_type = ['python','lammps']"""
 
-    model_names = ["MK","intralayer_LETB_NN_val_1","intralayer_LETB_NN_val_2","intralayer_LETB_NN_val_3","interlayer_LETB","POD_SK"]
-    model_names = ["Tersoff+DRIP", "Tersoff+Kolmogorov_Crespi","POD_energy","TETB_POD"]
-    model_names = "ACSF_hoppings_sk" 
+    # Best grouped-CV models (lowest mean CV RMSE):
+    #   ACSF_hoppings_sk_M_15_W_5
+    #   POD_energy_r213_r36_a36_r44_a44_r52_a52  (rcut=7 Å)
+    model_names = ["ACSF_hoppings_sk", "POD_energy"]
 
     if mcmc_uq:
-        T_weight_array = np.array([1e-5,1e-4,1e-3,0.01,0.1,0.2,0.5,1,1.5,2.0,3,4,5,7,10,15,20,30,50,100,150,200,300,500]) 
-        T_weight_array = np.array([1e-5,1e-4,1e-3,0.01,0.1,1,5,10,25,50,100,150,200,300,500]) 
-        T_weight_array = np.array([np.round(10**i,8) for i in np.linspace(-4,6,20)])
-        T_weight_array = np.array([0.01,0.05,0.1,0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0,5.0]) #np.linspace(0.1,2,8)
-        M_array = [6,7,8,9,10,11,12,14,15]
-        W_array = [0,1,2,3,4,5,6]
+        T_weight_array = np.array(
+            [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0]
+        )
+        n_mcmc_steps = 10_000
 
-        if model_names == "ACSF_hoppings_sk":
-            batch_options_sk_mcmc = {
-                "--partition": "qmchamm",
-                "--nodes": 1,
-                "--cpus-per-task": 1,
-                "--time": "48:00:00",
-                "--job-name": "ACSF_sk_mcmc",
-                "--output": "ACSF_sk_mcmc_%j.log",
-                "modules": ["anaconda/2023-Mar/3"],
-            }
-            # Overwrite existing SK ensembles (needed after the 3-body PBC fix).
-            submit_acsf_sk_mcmc_jobs(
-                model_names,
-                M_array,
-                W_array,
-                T_weight_array,
-                batch_options_sk_mcmc,
-                skip_existing=False,
-            )
+        batch_options_mcmc = {
+            "--partition": "qmchamm",
+            "--nodes": 1,
+            "--cpus-per-task": 1,
+            "--time": "48:00:00",
+            "--job-name": "bestCV_mcmc",
+            "--output": "bestCV_mcmc_%j.log",
+            "modules": ["anaconda/2023-Mar/3"],
+        }
 
-        elif model_names == "POD_energy" or model_names == "TETB_POD":
-            from pathlib import Path
+        # ACSF: lowest CV RMSE at M=15, W=5.
+        print(
+            f"[mcmc_uq] ACSF_hoppings_sk best-CV M=15 W=5, "
+            f"n_steps={n_mcmc_steps}, n_T={len(T_weight_array)}",
+            flush=True,
+        )
+        submit_acsf_sk_mcmc_jobs(
+            "ACSF_hoppings_sk",
+            [15],
+            [5],
+            T_weight_array,
+            batch_options_mcmc,
+            n_steps=n_mcmc_steps,
+            skip_existing=True,
+        )
 
-            import pandas as pd
-            from blg_model_builder.pod_model_selection import POD_SEARCH_RESULTS_CSV
+        # POD: lowest CV RMSE model = CSV POD_index 96
+        # (hash 314377c0b8c0abee, r213/r36/a36/r44/a44/r52/a52, rcut=7).
+        # Use --POD-index so get_MCMC_inputs loads the search-fit cache
+        # (under pod_hyperparam_search_cache or search_results_5bodyterms/).
+        best_pod_index = 96
+        print(
+            f"[mcmc_uq] POD_energy POD_index={best_pod_index} "
+            f"(best-CV hash 314377c0b8c0abee), "
+            f"n_steps={n_mcmc_steps}, n_T={len(T_weight_array)}",
+            flush=True,
+        )
+        submit_pod_mcmc_jobs(
+            "POD_energy",
+            [best_pod_index],
+            T_weight_array,
+            batch_options_mcmc,
+            n_steps=n_mcmc_steps,
+            njobs=1,
+            nmax_tasks=64,
+            skip_existing=True,
+        )
 
-            _pod_csv = Path(POD_SEARCH_RESULTS_CSV)
-            if not _pod_csv.is_file():
-                raise FileNotFoundError(f"POD search results not found: {_pod_csv}")
-            pod_index_array = list(range(len(pd.read_csv(_pod_csv))))
+    if mcmc_split_seed_uq:
+        # Split-seed miscalibration study for ACSF_hoppings_sk_M_9_W_6:
+        # five T around min miscalibration (0.25) × several train/val seeds.
+        # Non-default seeds write under ensembles/.../split_seed_<seed>/.
+        split_seed_model = "ACSF_hoppings_sk"
+        split_seed_M = 9
+        split_seed_W = 6
+        split_seed_T = np.array([0.05, 0.1, 0.25, 0.5, 0.75])
+        split_seed_array = [1, 2, 3, 4]  # seed 42 already has default ensembles
+        batch_options_sk_splitseed = {
+            "--partition": "qmchamm",
+            "--nodes": 1,
+            "--cpus-per-task": 1,
+            "--time": "48:00:00",
+            "--job-name": "ACSF_sk_splitseed",
+            "--output": "ACSF_sk_splitseed_%j.log",
+            "modules": ["anaconda/2023-Mar/3"],
+        }
+        submit_acsf_sk_split_seed_mcmc_jobs(
+            split_seed_model,
+            split_seed_M,
+            split_seed_W,
+            split_seed_T,
+            split_seed_array,
+            batch_options_sk_splitseed,
+            skip_existing=True,
+        )
 
-            batch_options_pod_mcmc = {
-                "--partition": "qmchamm",
-                "--nodes": 1,
-                "--cpus-per-task": 1,
-                "--time": "48:00:00",
-                "--job-name": "POD_mcmc",
-                "--output": "POD_mcmc_%j.log",
-                "modules": ["anaconda/2023-Mar/3"],
-            }
-
-            njobs = 20
-            nmax_tasks = 64
-            submit_pod_mcmc_jobs(
-                model_names,
-                pod_index_array,
-                T_weight_array,
-                batch_options_pod_mcmc,
-                njobs=njobs,
-                nmax_tasks=nmax_tasks,
-            )
+    if mcmc_rebo_kc_uq:
+        # REBO+Kolmogorov_Crespi MCMC over the same T grid as mcmc_uq.
+        # One Slurm job; temperatures run in parallel via srun + task runner.
+        # Short chain: 500 steps, exactly 2*n_params walkers, burnin=100.
+        rebo_kc_model = "REBO+Kolmogorov_Crespi"
+        rebo_kc_T = np.array(
+            [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0]
+        )
+        rebo_kc_n_steps = 500
+        rebo_kc_burnin = 100
+        rebo_kc_n_walkers_min = 0  # keep exactly 2 * n_params (no floor of 100)
+        batch_options_rebo_kc = {
+            "--partition": "qmchamm",
+            "--nodes": 1,
+            "--cpus-per-task": 1,
+            "--time": "48:00:00",
+            "--job-name": "REBO_KC_mcmc",
+            "--output": "REBO_KC_mcmc_%j.log",
+            "modules": ["anaconda/2023-Mar/3"],
+        }
+        submit_named_model_mcmc_jobs(
+            rebo_kc_model,
+            rebo_kc_T,
+            batch_options_rebo_kc,
+            n_steps=rebo_kc_n_steps,
+            burnin=rebo_kc_burnin,
+            n_walkers_min=rebo_kc_n_walkers_min,
+            nmax_tasks=64,
+            skip_existing=True,
+            job_prefix="REBO_KC_mcmc",
+        )
 
     if cv_uq:
         psubset_arr = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
@@ -585,58 +961,161 @@ if __name__=="__main__":
                 subprocess.call(executable,shell=True)
 
     if relaxation:
-        # Fixed POD ensemble model for this relaxation submission block.
-        relaxation_model = "POD_energy_POD_index_15_8bb97b2162397248"
-        uq_arr = ["mcmc"]  # ,"cv"]
+        # MCMC ensemble for the lowest-CV-RMSE POD hyperparams (same model as
+        # mcmc_uq): CSV POD_index 96 / search hash 314377c0b8c0abee
+        # (r213/r36/a36/r44/a44/r52/a52, rcut=7).  Ensemble pickles are on
+        # campuscluster; T is chosen from calibration_metrics (min
+        # miscalibration_area) without requiring local ensemble files.
+        relaxation_model = "POD_energy_POD_index_96_314377c0b8c0abee"
         ntasks = 32
-        twist_angle = np.array([0.6616, 0.7351, 0.83, 0.88, 0.93, 0.99, 1.05, 1.08, 1.12, 1.16, 1.2, 1.47])
+        twist_angle = np.array(
+            [
+                0.6616, 0.7351, 0.83, 0.88, 0.93, 0.99, 1.05, 1.08,
+                1.12, 1.16, 1.2, 1.47, 1.89, 2.88,
+            ]
+        )
 
-        model_names = [relaxation_model]
+        metrics_path = _ensure_mcmc_calibration_metrics(relaxation_model)
+        t_opt = optimal_temperature_miscalibration(
+            relaxation_model,
+            DEFAULT_CALIBRATION_METRICS_DIR,
+            "mcmc",
+            "energy",
+        )
+        if t_opt is None:
+            raise RuntimeError(
+                f"[relaxation] no usable miscalibration grid for "
+                f"{relaxation_model!r} after ensuring {metrics_path!r}."
+            )
+        metrics = load_metrics_npz(metrics_path)
+        ctrl = np.asarray(metrics["control_values"], dtype=float)
+        miscal = np.asarray(metrics["miscalibration_area"], dtype=float)
+        i_opt = int(np.nanargmin(miscal))
         print(
-            f"[relaxation] submitting model {relaxation_model} "
+            f"[relaxation] model={relaxation_model}\n"
+            f"  calibration: {metrics_path}\n"
+            f"  min miscalibration_area={float(miscal[i_opt]):.6g} "
+            f"at T={float(ctrl[i_opt]):g} "
+            f"(using T={float(t_opt):g})",
+            flush=True,
+        )
+
+        print(
+            f"[relaxation] submitting MCMC relaxations at T={float(t_opt):g} "
             f"(skip only trajs with fmax≤{RELAX_DEFAULT_FTOL:g}; "
             f"else resume from last frame)",
             flush=True,
         )
-        for mt in model_names:
-            for t in twist_angle:
-                n_pending, t_label = _relaxation_job_pending_count(mt, float(t))
-                if n_pending <= 0:
-                    print(
-                        f"[relaxation] skip {mt} θ={t:g}° T={t_label}: "
-                        f"all {RELAX_DEFAULT_N_SAMPLES} trajectories meet "
-                        f"ftol={RELAX_DEFAULT_FTOL:g}",
-                        flush=True,
-                    )
-                    continue
+        for t in twist_angle:
+            n_pending, t_label = _relaxation_job_pending_count(
+                relaxation_model,
+                float(t),
+                temperature=float(t_opt),
+            )
+            if n_pending <= 0:
                 print(
-                    f"[relaxation] queue {mt} θ={t:g}° T={t_label}: "
-                    f"{n_pending}/{RELAX_DEFAULT_N_SAMPLES} samples pending "
-                    f"(missing or fmax>{RELAX_DEFAULT_FTOL:g})",
+                    f"[relaxation] skip {relaxation_model} θ={t:g}° T={t_label}: "
+                    f"all {RELAX_DEFAULT_N_SAMPLES} trajectories meet "
+                    f"ftol={RELAX_DEFAULT_FTOL:g}",
                     flush=True,
                 )
-                hyper_param_str = mt+"_a_"+str(t)
+                continue
+            print(
+                f"[relaxation] queue {relaxation_model} θ={t:g}° T={t_label}: "
+                f"{n_pending}/{RELAX_DEFAULT_N_SAMPLES} samples pending "
+                f"(missing or fmax>{RELAX_DEFAULT_FTOL:g})",
+                flush=True,
+            )
+            hyper_param_str = relaxation_model + "_a_" + str(t)
 
-                # Sample-parallel: each Slurm task owns a disjoint subset of
-                # *pending* ensemble indices (mpi4py world or SLURM_PROCID fallback).
-                batch_options["--ntasks"] = ntasks
-                batch_options["--cpus-per-task"] = 1
-                batch_options["--output"] = hyper_param_str+".log"
-                batch_options["--job-name"] = hyper_param_str
-                executable = (
-                    f"srun python run_uq_propagation_relaxation.py "
-                    f"--models {mt} --twist-angle {t} "
-                    f"--relax-backend {RELAX_DEFAULT_BACKEND} "
-                    f"--relax-min-style {RELAX_DEFAULT_MIN_STYLE} "
-                    f"--relax-etol {RELAX_DEFAULT_ETOL:g} "
-                    f"--relax-ftol {RELAX_DEFAULT_FTOL:g} "
-                    f"--relax-maxiter {RELAX_DEFAULT_MAXITER} "
-                    f"--relax-maxeval {RELAX_DEFAULT_MAXEVAL}\n"
+            # Sample-parallel: each Slurm task owns a disjoint subset of
+            # *pending* ensemble indices (mpi4py world or SLURM_PROCID fallback).
+            batch_options["--ntasks"] = ntasks
+            batch_options["--cpus-per-task"] = 1
+            batch_options["--output"] = hyper_param_str + ".log"
+            batch_options["--job-name"] = hyper_param_str
+            executable = (
+                f"srun python run_uq_propagation_relaxation.py "
+                f"--models {relaxation_model} --twist-angle {t} "
+                f"--temperature {float(t_opt):g} "
+                f"--relax-backend {RELAX_DEFAULT_BACKEND} "
+                f"--relax-min-style {RELAX_DEFAULT_MIN_STYLE} "
+                f"--relax-etol {RELAX_DEFAULT_ETOL:g} "
+                f"--relax-ftol {RELAX_DEFAULT_FTOL:g} "
+                f"--relax-maxiter {RELAX_DEFAULT_MAXITER} "
+                f"--relax-maxeval {RELAX_DEFAULT_MAXEVAL}\n"
+            )
+            print(executable)
+            submit_batch_file_uiuc_cc(executable, batch_options)
+
+    if cv_relaxation:
+        # Within-SE POD CV fold ensemble (10 models × 7 folds = 70 vectors).
+        relaxation_model = CV_RELAX_ENSEMBLE_NAME
+        temperature_label = CV_RELAX_TEMPERATURE_LABEL
+        n_cv_samples = 70
+        ntasks = 35
+        twist_angle = np.array(
+            [
+                0.6616, 0.7351, 0.83, 0.88, 0.93, 0.99, 1.05, 1.08,
+                1.12, 1.16, 1.2, 1.47, 1.89, 2.88,
+            ]
+        )
+        batch_options_cv = dict(batch_options)
+        batch_options_cv["--partition"] = "secondary"
+        batch_options_cv["--time"] = "04:00:00"
+        batch_options_cv["--ntasks"] = ntasks
+        batch_options_cv["--cpus-per-task"] = 1
+
+        print(
+            f"[cv_relaxation] submitting CV ensemble {relaxation_model} "
+            f"(T={temperature_label}, {n_cv_samples} fold vectors, "
+            f"ntasks={ntasks}, partition={batch_options_cv.get('--partition')}, "
+            f"time={batch_options_cv.get('--time')}; "
+            f"skip only trajs with fmax≤{RELAX_DEFAULT_FTOL:g})",
+            flush=True,
+        )
+        for t in twist_angle:
+            n_pending = len(
+                pending_relaxation_sample_indices(
+                    RELAX_DEFAULT_OUTPUT_DIR,
+                    relaxation_model,
+                    temperature_label,
+                    float(t),
+                    n_cv_samples,
+                    ftol=float(RELAX_DEFAULT_FTOL),
                 )
-                print(executable)
-                submit_batch_file_uiuc_cc(executable, batch_options)
-                #exit()
-                #subprocess.call(executable,shell=True)
+            )
+            if n_pending <= 0:
+                print(
+                    f"[cv_relaxation] skip {relaxation_model} θ={t:g}° "
+                    f"T={temperature_label}: all {n_cv_samples} trajectories "
+                    f"meet ftol={RELAX_DEFAULT_FTOL:g}",
+                    flush=True,
+                )
+                continue
+            print(
+                f"[cv_relaxation] queue {relaxation_model} θ={t:g}° "
+                f"T={temperature_label}: {n_pending}/{n_cv_samples} samples "
+                f"pending (missing or fmax>{RELAX_DEFAULT_FTOL:g})",
+                flush=True,
+            )
+            hyper_param_str = f"{relaxation_model}_a_{t:g}"
+            batch_options_cv["--output"] = hyper_param_str + ".log"
+            batch_options_cv["--job-name"] = hyper_param_str
+            executable = (
+                f"srun python run_cv_uq_propagation_relaxation.py "
+                f"--twist-angle {t} "
+                f"--ensemble-name {relaxation_model} "
+                f"--temperature-label {temperature_label} "
+                f"--relax-backend {RELAX_DEFAULT_BACKEND} "
+                f"--relax-min-style {RELAX_DEFAULT_MIN_STYLE} "
+                f"--relax-etol {RELAX_DEFAULT_ETOL:g} "
+                f"--relax-ftol {RELAX_DEFAULT_FTOL:g} "
+                f"--relax-maxiter {RELAX_DEFAULT_MAXITER} "
+                f"--relax-maxeval {RELAX_DEFAULT_MAXEVAL}\n"
+            )
+            print(executable)
+            submit_batch_file_uiuc_cc(executable, batch_options_cv)
 
     if lj_substrate_relaxation:
         # POD (C–C) + fixed continuum LJ hBN bulk substrate.
@@ -739,23 +1218,33 @@ if __name__=="__main__":
         print("njobs = ",njobs)
 
     _BANDS_TWIST = np.array([0.83,0.88,0.93,0.99,1.05,1.08,1.12,1.16,1.2,1.47])
-    _BANDS_RELAX_MODEL = "POD_energy_POD_index_15_8bb97b2162397248"
-    _BANDS_TB_MODEL = "ACSF_hoppings_sk_M_9_W_6"
+    # Min-BIC POD62 + ACSF M8W6 (remaining samples skip existing npz).
+    _BANDS_RELAX_MODEL = "POD_energy_POD_index_62_2364379d3dc3a254"
+    _BANDS_TB_MODEL = "ACSF_hoppings_sk_M_8_W_6"
 
     if band_structure:
-        batch_options = batch_options_delta
-        uq_arr = ["mcmc"] #
-        twist_angle = np.array([0.83, 0.88,0.99,1.05,1.08,1.12]) # _BANDS_TWIST
+        # Campus Cluster CPU (same partition/modules style as EMCEE MCMC jobs).
+        batch_options = dict(batch_options_uiuc_cc)
+        batch_options["--ntasks"] = 1
+        batch_options["--cpus-per-task"] = 1
+        uq_arr = ["mcmc"]
+        twist_angle = np.array([2.88])
         relaxation_model = _BANDS_RELAX_MODEL
         tb_model = _BANDS_TB_MODEL
         for t in twist_angle:
             hyper_param_str = relaxation_model+"_tb_"+tb_model+"_a_"+str(t)
 
-            executable = "python run_uq_propagation_bands.py --models "+relaxation_model+" --tb-model "+tb_model+" --twist-angle "+str(t)
+            executable = (
+                "python run_uq_propagation_bands.py"
+                " --models "+relaxation_model
+                +" --tb-model "+tb_model
+                +" --twist-angle "+str(t)
+                +"\n"
+            )
             batch_options["--job-name"]=hyper_param_str
             batch_options["--output"]= hyper_param_str+".log"
             print(executable)
-            submit_batch_file_delta(executable,batch_options)
+            submit_batch_file_uiuc_cc(executable, batch_options)
             #exit()
 
 
@@ -828,7 +1317,7 @@ if __name__=="__main__":
             submit_batch_file_delta(executable, batch_options)
 
     if arpes_band_gap_comparison:
-        # ARPES ky line scan (Cartesian k) for band-gap comparison at selected θ.
+        # ARPES cut V (kx=0, ky path): save evals + W^λ(p_z), not full evecs.
         batch_options = batch_options_delta
         twist_angle = np.array([0.99, 1.05, 1.08, 1.12, 1.16, 1.2, 1.47, 1.89, 2.88])
         relaxation_model = _BANDS_RELAX_MODEL
@@ -843,6 +1332,7 @@ if __name__=="__main__":
                 +" --tb-model "+tb_model
                 +" --twist-angle "+str(t)
                 +" --arpes-ky-path"
+                +" --arpes-pz 5.0"
                 +" --energy-window-ev 2.0"
                 +" --compressed"
                 +" --output-dir bands/arpes_band_gap\n"

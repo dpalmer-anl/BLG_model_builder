@@ -101,8 +101,9 @@ DEFAULT_TRAJ_ROOT = UQ_DIR / "trajectories" / "relaxation"
 DEFAULT_NPOINTS = 100
 # Force-tolerance gate for ensemble membership (eV/Å).
 DEFAULT_FMAX_MAX = 1e-4
-# Fixed y-range for interlayer-separation cross-section plots (Å).
-CROSS_SECTION_SEP_YLIM = (3.37, 3.60)
+# Fixed y-range / color scale for interlayer-separation plots (Å).
+MEAN_SEP_CMAP_LIM = (3.40, 3.58)
+CROSS_SECTION_SEP_YLIM = MEAN_SEP_CMAP_LIM
 # Fixed y-range for intralayer-displacement cross-section plots (Å).
 CROSS_SECTION_DISP_YLIM = (0.0, 0.17)
 # Annotate domain-wall width on the displacement profile at this twist (deg).
@@ -118,6 +119,105 @@ _RE_T_DIR = re.compile(r"^T(.+)$", re.I)
 _RE_SAMPLE_TRAJ = re.compile(r"_sample\d+\.traj$", re.I)
 _RE_SAMPLE_IDX = re.compile(r"_sample(\d+)\.traj$", re.I)
 DEFAULT_SEPFIELD_SAMPLES = 2
+
+# MCMC / POD default (blue); CV ensembles plotted in red.
+POD_COLOR = "tab:blue"
+CV_COLOR = "red"
+# Discard sample indices with unphysical interlayer separation extrema.
+LAYER_SEP_MAX_CUT_ANG = 4.0
+LAYER_SEP_MIN_CUT_ANG = 3.0
+
+
+def is_cv_ensemble(model_name: str) -> bool:
+    """True for CV fold ensembles such as ``POD_energy_CV_within_SE``."""
+    name = str(model_name)
+    return ("CV_within_SE" in name) or name.upper().startswith("POD_ENERGY_CV")
+
+
+def ensemble_plot_color(model_name: str) -> str:
+    """Curve / band color for an ensemble model folder name."""
+    return CV_COLOR if is_cv_ensemble(model_name) else POD_COLOR
+
+
+def layer_sep_extrema(atoms) -> Tuple[float, float]:
+    """Return ``(min, max)`` top-layer interlayer separation (Å)."""
+    _xy, sep = toplayer_separation_field(atoms)
+    sep = np.asarray(sep, dtype=float).ravel()
+    sep = sep[np.isfinite(sep)]
+    if sep.size == 0:
+        return float("nan"), float("nan")
+    return float(np.min(sep)), float(np.max(sep))
+
+
+def sample_fails_layer_sep_cuts(
+    atoms,
+    *,
+    sep_max_cut: float = LAYER_SEP_MAX_CUT_ANG,
+    sep_min_cut: float = LAYER_SEP_MIN_CUT_ANG,
+) -> bool:
+    """True if ``max(sep) > sep_max_cut`` and ``min(sep) < sep_min_cut``."""
+    smin, smax = layer_sep_extrema(atoms)
+    if not (np.isfinite(smin) and np.isfinite(smax)):
+        return False
+    return (float(smax) > float(sep_max_cut)) and (float(smin) < float(sep_min_cut))
+
+
+def find_bad_layer_sep_sample_indices(
+    groups: Sequence["EnsembleGroup"],
+    *,
+    fmax_max: float = DEFAULT_FMAX_MAX,
+    sep_max_cut: float = LAYER_SEP_MAX_CUT_ANG,
+    sep_min_cut: float = LAYER_SEP_MIN_CUT_ANG,
+) -> set[int]:
+    """Sample indices that fail the layer-sep cuts at any twist angle.
+
+    A sample index is discarded for **all** twist angles once it fails at any θ.
+    """
+    bad: set[int] = set()
+    for group in groups:
+        for traj_path in group.trajectory_paths:
+            idx = _sample_index_from_path(traj_path)
+            if idx is None or idx in bad:
+                continue
+            try:
+                atoms = read_relaxed_frame(traj_path)
+            except Exception:
+                continue
+            if not _passes_fmax_gate(atoms, traj_path, fmax_max=fmax_max):
+                continue
+            if sample_fails_layer_sep_cuts(
+                atoms, sep_max_cut=sep_max_cut, sep_min_cut=sep_min_cut,
+            ):
+                bad.add(int(idx))
+    return bad
+
+
+def filter_ensemble_groups_by_sample_indices(
+    groups: Sequence["EnsembleGroup"],
+    exclude_indices: set[int],
+) -> List["EnsembleGroup"]:
+    """Drop trajectories whose sample index is in ``exclude_indices``."""
+    if not exclude_indices:
+        return list(groups)
+    out: List[EnsembleGroup] = []
+    for group in groups:
+        kept = tuple(
+            tp
+            for tp in group.trajectory_paths
+            if _sample_index_from_path(tp) not in exclude_indices
+        )
+        if not kept:
+            continue
+        out.append(
+            EnsembleGroup(
+                model_name=group.model_name,
+                temperature_label=group.temperature_label,
+                twist_angle=group.twist_angle,
+                directory=group.directory,
+                trajectory_paths=kept,
+            )
+        )
+    return out
 
 
 @dataclass(frozen=True)
@@ -773,7 +873,8 @@ def _plot_toplayer_xy_scalar(
     )
     if show_colorbar:
         cb = fig.colorbar(sc, ax=ax)
-        cb.set_label(cbar_label, fontdict=CSFONT)
+        if cbar_label:
+            cb.set_label(cbar_label, fontdict=CSFONT)
     ax.set_xlabel("x (Å)", fontdict=CSFONT)
     ax.set_ylabel("y (Å)", fontdict=CSFONT)
     ax.set_title(rf"$\theta = {group.twist_angle:g}^\circ$", fontdict=CSFONT)
@@ -1019,12 +1120,13 @@ def _plot_path_mean_std(
     dw_bracket: bool = False,
     dpi: int = 150,
 ) -> Path:
+    color = ensemble_plot_color(group.model_name)
     fig, ax = plt.subplots(figsize=(7.0, 4.5))
     with np.errstate(all="ignore"):
-        ax.plot(path, mean, label="ensemble mean", color="C0")
+        ax.plot(path, mean, label="ensemble mean", color=color)
         ax.fill_between(
             path, mean - std, mean + std,
-            label="ensemble std", alpha=0.3, color="C0",
+            label="ensemble std", alpha=0.3, color=color,
         )
     _set_moire_stacking_xticks(ax, float(path[-1]))
     if ylim is not None:
@@ -1042,6 +1144,137 @@ def _plot_path_mean_std(
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     return out_path
+
+
+def _ensemble_overlay_label(model_name: str) -> str:
+    return "CV" if is_cv_ensemble(model_name) else "MCMC"
+
+
+def _ensemble_overlay_tag(model_name: str) -> str:
+    if is_cv_ensemble(model_name):
+        return "CV"
+    if "POD_index_" in model_name:
+        return "POD_index_" + model_name.split("POD_index_", 1)[1].split("_", 1)[0]
+    return "MCMC"
+
+
+def plot_path_mean_std_compare(
+    series: Sequence[Tuple[str, str, np.ndarray, np.ndarray, np.ndarray]],
+    *,
+    twist_angle: float,
+    ylabel: str,
+    out_path: Path,
+    ylim: Optional[Tuple[float, float]] = None,
+    dpi: int = 150,
+) -> Path:
+    """Overlay multiple ensemble mean±std path curves (CV red / MCMC blue).
+
+    ``series`` entries are ``(label, color, path, mean, std)``.
+    """
+    fig, ax = plt.subplots(figsize=(7.0, 4.5))
+    path_end = 0.0
+    with np.errstate(all="ignore"):
+        for label, color, path, mean, std in series:
+            path = np.asarray(path, dtype=float)
+            mean = np.asarray(mean, dtype=float)
+            std = np.asarray(std, dtype=float)
+            if path.size == 0:
+                continue
+            path_end = max(path_end, float(path[-1]))
+            ax.plot(path, mean, label=f"{label} mean", color=color)
+            ax.fill_between(
+                path, mean - std, mean + std,
+                label=f"{label} std", alpha=0.3, color=color,
+            )
+    if path_end > 0:
+        _set_moire_stacking_xticks(ax, path_end)
+    if ylim is not None:
+        ax.set_ylim(*ylim)
+    ax.set_ylabel(ylabel, fontdict=CSFONT)
+    ax.set_title(rf"$\theta = {twist_angle:g}^\circ$", fontdict=CSFONT)
+    ax.grid(True, alpha=0.25)
+    ax.legend(prop={"family": CSFONT["fontname"], "size": LEGEND_FONTSIZE})
+    fig.tight_layout()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
+
+
+def write_cv_mcmc_cross_section_overlays(
+    caches: Sequence[GroupPlotData],
+    out_dir: Path,
+    *,
+    dpi: int = 150,
+    do_cross_section: bool = True,
+    do_toplayer_z: bool = True,
+    do_intralayer: bool = True,
+) -> None:
+    """For each twist angle with both CV and MCMC, write overlaid path figures."""
+    by_theta: Dict[float, List[GroupPlotData]] = {}
+    for data in caches:
+        key = float(data.group.twist_angle)
+        by_theta.setdefault(key, []).append(data)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n_written = 0
+    for theta, datas in sorted(by_theta.items()):
+        cv = [d for d in datas if is_cv_ensemble(d.group.model_name)]
+        mcmc = [d for d in datas if not is_cv_ensemble(d.group.model_name)]
+        if not cv or not mcmc:
+            continue
+        d_cv, d_mcmc = cv[0], mcmc[0]
+        series_base = [
+            (
+                "CV",
+                ensemble_plot_color(d_cv.group.model_name),
+                d_cv,
+            ),
+            (
+                "MCMC",
+                ensemble_plot_color(d_mcmc.group.model_name),
+                d_mcmc,
+            ),
+        ]
+        theta_tag = f"{theta:g}".replace(".", "p")
+        if do_cross_section:
+            series = [
+                (lab, col, d.path, 2.0 * d.z_rel_mean, 2.0 * d.z_rel_std)
+                for lab, col, d in series_base
+            ]
+            out = out_dir / f"twist_angle_{theta_tag}_CV_MCMC_cross_section.png"
+            print(
+                f"    Wrote {plot_path_mean_std_compare(series, twist_angle=theta, ylabel='interlayer separation (Å)', out_path=out, ylim=CROSS_SECTION_SEP_YLIM, dpi=dpi)}",
+                flush=True,
+            )
+            n_written += 1
+        if do_toplayer_z:
+            series = [
+                (lab, col, d.path, d.z_abs_mean, d.z_abs_std)
+                for lab, col, d in series_base
+            ]
+            out = out_dir / f"twist_angle_{theta_tag}_CV_MCMC_toplayer_z_cross_section.png"
+            print(
+                f"    Wrote {plot_path_mean_std_compare(series, twist_angle=theta, ylabel='top-layer z (Å)', out_path=out, dpi=dpi)}",
+                flush=True,
+            )
+            n_written += 1
+        if do_intralayer:
+            series = [
+                (lab, col, d.path, d.disp_mean, d.disp_std)
+                for lab, col, d in series_base
+            ]
+            out = (
+                out_dir
+                / f"twist_angle_{theta_tag}_CV_MCMC_intralayer_displacement_cross_section.png"
+            )
+            print(
+                f"    Wrote {plot_path_mean_std_compare(series, twist_angle=theta, ylabel='intralayer disp. mag. (Å)', out_path=out, ylim=CROSS_SECTION_DISP_YLIM, dpi=dpi)}",
+                flush=True,
+            )
+            n_written += 1
+    if n_written:
+        print(f"  Cross-section overlays: {n_written} figure(s) in {out_dir}", flush=True)
 
 
 def plot_ensemble_cross_section(
@@ -1137,8 +1370,8 @@ def plot_toplayer_mean_interlayer_separation(
     data: GroupPlotData,
     *,
     dpi: int = 150,
-    vmin: Optional[float] = None,
-    vmax: Optional[float] = None,
+    vmin: Optional[float] = MEAN_SEP_CMAP_LIM[0],
+    vmax: Optional[float] = MEAN_SEP_CMAP_LIM[1],
     show_colorbar: bool = False,
 ) -> Optional[Path]:
     """Scatter of top-layer ensemble-mean interlayer separation in the xy plane (Å)."""
@@ -1146,7 +1379,7 @@ def plot_toplayer_mean_interlayer_separation(
         data.group,
         data.xy,
         data.sep_mean,
-        cbar_label=r"$2\,(z_i - \langle z \rangle)$ (Å)",
+        cbar_label="",
         out_suffix="toplayer_mean_interlayer_separation",
         vmin=vmin,
         vmax=vmax,
@@ -1450,6 +1683,15 @@ def main() -> None:
         action="store_true",
         help="Skip position-uncertainty vs displacement-magnitude scatters.",
     )
+    p.add_argument(
+        "--compare-out-dir",
+        type=Path,
+        default=None,
+        help=(
+            "When both CV and MCMC ensembles are present, write overlaid "
+            "path figures here (default: figures/CV_<mcmc_tag>_cross_section)."
+        ),
+    )
     args = p.parse_args()
 
     os.chdir(UQ_DIR)
@@ -1465,6 +1707,32 @@ def main() -> None:
         p.error(
             "No TBLG relaxation ensembles found under "
             + ", ".join(str(r) for r in roots)
+        )
+
+    # Per (model, T): drop sample indices that fail layer-sep cuts at any θ.
+    by_mt_pre: Dict[Tuple[str, str], List[EnsembleGroup]] = {}
+    for g in groups:
+        by_mt_pre.setdefault((g.model_name, g.temperature_label), []).append(g)
+    filtered: List[EnsembleGroup] = []
+    for (model_name, t_label), mt_groups in sorted(by_mt_pre.items()):
+        bad = find_bad_layer_sep_sample_indices(
+            mt_groups, fmax_max=args.fmax_max,
+        )
+        kept = filter_ensemble_groups_by_sample_indices(mt_groups, bad)
+        if bad:
+            print(
+                f"  {model_name} T={t_label}: discarding sample index(es) "
+                f"{sorted(bad)} (max sep>{LAYER_SEP_MAX_CUT_ANG:g} Å and "
+                f"min sep<{LAYER_SEP_MIN_CUT_ANG:g} Å at any θ) "
+                f"from all twist angles.",
+                flush=True,
+            )
+        filtered.extend(kept)
+    groups = filtered
+    if not groups:
+        p.error(
+            "No TBLG relaxation ensembles remain after layer-separation "
+            "sample filtering."
         )
 
     print(
@@ -1564,6 +1832,29 @@ def main() -> None:
             )
             if out_ov is not None:
                 print(f"    Wrote {out_ov}", flush=True)
+
+    # Overlay CV (red) + MCMC (blue) path figures when both are present.
+    has_cv = any(is_cv_ensemble(d.group.model_name) for d in caches)
+    mcmc_datas = [d for d in caches if not is_cv_ensemble(d.group.model_name)]
+    if has_cv and mcmc_datas:
+        mcmc_tag = _ensemble_overlay_tag(mcmc_datas[0].group.model_name)
+        compare_dir = args.compare_out_dir
+        if compare_dir is None:
+            compare_dir = UQ_DIR / "figures" / f"CV_{mcmc_tag}_cross_section"
+        elif not compare_dir.is_absolute():
+            compare_dir = UQ_DIR / compare_dir
+        print(
+            f"\nWriting CV/MCMC cross-section overlays → {compare_dir}",
+            flush=True,
+        )
+        write_cv_mcmc_cross_section_overlays(
+            caches,
+            compare_dir,
+            dpi=args.dpi,
+            do_cross_section=not args.no_cross_section,
+            do_toplayer_z=not args.no_toplayer_z_cross_section,
+            do_intralayer=not args.no_intralayer_displacement,
+        )
 
     print("Done.", flush=True)
 

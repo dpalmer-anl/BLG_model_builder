@@ -24,7 +24,9 @@ Optional modes (see CLI)::
     --mean-tb          mean hopping-parameter vector for every structure
     --k-mesh NX NY NZ  Gamma-centered mesh instead of K–Γ–M–K
     --arpes-ky-path    ARPES "cut V": kx=0, ky = 1.5 → 1.7 Å⁻¹ (Cartesian);
-                       saves |E−E_F| ≤ 2 eV bands + eigenvectors
+                       saves |E−E_F| ≤ 2 eV eigenvalues and ARPES weights
+                       W^λ(p_z)=|∑_i c_i^λ exp(−i p_z z_i)|² (not full evecs)
+    --arpes-pz         out-of-plane photon momentum for W^λ (default 5.0 Å⁻¹)
     --save-eigenvectors  also store evecs for the Fermi-window bands
                        (25 below / 25 above E_F), compressed ``.npz``
 
@@ -206,6 +208,10 @@ DEFAULT_ARPES_ENERGY_WINDOW_EV = 2.0
 # folds onto moiré Γ, not onto a Dirac point (see _arpes_perp_KK_path_cart).
 DEFAULT_ARPES_KY_MIN = 1.5
 DEFAULT_ARPES_KY_MAX = 1.7
+# Out-of-plane photoelectron momentum k⊥ (Å⁻¹) used for ARPES weights
+# W^λ(p_z)=|∑_i c_i^λ exp(−i p_z z_i)|².  hν≈95 eV → 5.0 Å⁻¹
+# (Li et al., Nat. Mater. 23, 1070 (2024)).
+DEFAULT_ARPES_PZ = 5.0
 
 # k-path nodes in reduced coordinates (hexagonal cell)
 # a1 = [a, 0, 0]  a2 = [a/2, a√3/2, 0]
@@ -460,7 +466,14 @@ def _pad_band_results(
     evals_list: List[np.ndarray],
     evecs_list: Optional[List[np.ndarray]],
     band_indices_list: List[np.ndarray],
-) -> Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]:
+    weights_list: Optional[List[np.ndarray]] = None,
+) -> Tuple[
+    np.ndarray,
+    Optional[np.ndarray],
+    np.ndarray,
+    np.ndarray,
+    Optional[np.ndarray],
+]:
     """Pad per-k-point band selections to a common width (NaN / -1 fill)."""
     n_kpts = len(evals_list)
     n_per_k = np.array([len(e) for e in evals_list], dtype=np.int64)
@@ -471,6 +484,9 @@ def _pad_band_results(
     if evecs_list is not None:
         n_atoms = evecs_list[0].shape[0] if evecs_list else 0
         evecs = np.full((n_kpts, n_atoms, max_nb), np.nan, dtype=np.complex128)
+    arpes_weights = None
+    if weights_list is not None:
+        arpes_weights = np.full((n_kpts, max_nb), np.nan, dtype=np.float64)
     for ik, (e_row, idx_row) in enumerate(zip(evals_list, band_indices_list)):
         n = len(e_row)
         if n == 0:
@@ -479,7 +495,9 @@ def _pad_band_results(
         band_indices[ik, :n] = idx_row
         if evecs is not None and evecs_list is not None:
             evecs[ik, :, :n] = evecs_list[ik]
-    return evals, evecs, band_indices, n_per_k
+        if arpes_weights is not None and weights_list is not None:
+            arpes_weights[ik, :n] = weights_list[ik]
+    return evals, evecs, band_indices, n_per_k, arpes_weights
 
 
 def _mean_relaxed_structure(traj_files: List[str]):
@@ -527,6 +545,8 @@ def _build_bands(
     is_sk: bool = False,
     extra_hp: dict | None = None,
     return_evecs: bool = False,
+    return_arpes_weights: bool = False,
+    arpes_pz: float = DEFAULT_ARPES_PZ,
     n_keep: int = DEFAULT_N_BANDS_EACH_SIDE,
     energy_window_ev: Optional[float] = None,
 ) -> Tuple:
@@ -538,6 +558,11 @@ def _build_bands(
     The Hamiltonian is built from a **half neighbour-list** (each bond stored
     once, ``bothways=False``).  The Bloch matrix is therefore symmetrized as
     ``H_k = H_k + H_k†`` — no factor of ½ — before diagonalization.
+
+    When *return_arpes_weights* is True (ARPES path), eigenvectors are used
+    only transiently to form
+    ``W^λ(p_z) = |∑_i c_i^λ exp(−i p_z z_i)|²`` and are not retained unless
+    *return_evecs* is also True.
 
     Parameters
     ----------
@@ -560,6 +585,16 @@ def _build_bands(
         where ``nocc = N // 2``) is at 0 eV.
     fermi_level : float
         Fermi energy (eV) that was subtracted.
+    evecs : np.ndarray or None
+        Eigenvectors if *return_evecs*, else ``None``.
+    band_lo, band_hi : int
+        Index window used when not in energy-window mode.
+    band_indices : np.ndarray or None
+        Per-k band indices when *energy_window_ev* is set.
+    n_bands_per_k : np.ndarray or None
+        Number of retained bands per k when *energy_window_ev* is set.
+    arpes_weights : np.ndarray or None
+        ``W^λ(p_z)`` aligned with ``evals`` when *return_arpes_weights*.
     """
 
     extra_hp = dict(extra_hp or {})
@@ -592,12 +627,22 @@ def _build_bands(
     n_kpts = len(kvec_cart)
     evals_list: list[np.ndarray] = []
     evecs_list: list[np.ndarray] = []
+    weights_list: list[np.ndarray] = []
     band_indices_list: list[np.ndarray] = []
     band_lo = max(nocc - int(n_keep), 0)
     band_hi = min(nocc + int(n_keep), N)
     use_energy_window = energy_window_ev is not None and float(energy_window_ev) > 0.0
-    if use_energy_window:
+    # Outside ARPES-weight mode, an energy window historically implied saving
+    # eigenvectors.  --arpes-ky-path instead keeps only W^λ(p_z).
+    if use_energy_window and not return_arpes_weights:
         return_evecs = True
+    need_evecs = bool(return_evecs or return_arpes_weights)
+
+    # Precompute the out-of-plane ARPES phase once (atomic gauge, G=0).
+    z_phase = None
+    if return_arpes_weights:
+        z = np.asarray(atoms.get_positions(), dtype=np.float64)[:, 2]
+        z_phase = np.exp(-1j * float(arpes_pz) * z)
 
     # --- Step 3: Bloch Hamiltonian at each k-point (unified xp path) ---
     # pair_v / hoppings already live on GPU when _GPU (from tb_descriptors/tb_models).
@@ -625,7 +670,7 @@ def _build_bands(
         H      = xp.asarray(H).reshape(N, N)                 # guard + 2-D view
         H      = H + H.conj().T                              # symmetrize
 
-        if return_evecs:
+        if need_evecs:
             w, v = xp.linalg.eigh(H)
         else:
             w = xp.linalg.eigh(H)[0]
@@ -640,26 +685,54 @@ def _build_bands(
             idx = np.where(np.abs(w_cpu - fermi_level) <= float(energy_window_ev))[0]
             evals_list.append(w_cpu[idx] - fermi_level)
             band_indices_list.append(np.asarray(idx, dtype=np.int64))
-            if return_evecs:
-                evecs_list.append(_to_cpu_complex(v[:, idx]))
-                del v
+            if need_evecs:
+                v_sel = _to_cpu_complex(v[:, idx])
+                if return_evecs:
+                    evecs_list.append(v_sel)
+                if return_arpes_weights:
+                    amp = z_phase @ v_sel  # type: ignore[operator]
+                    weights_list.append(
+                        np.maximum(np.real(amp * np.conjugate(amp)), 0.0)
+                    )
+                del v_sel, v
         else:
             evals_list.append(w_cpu[band_lo:band_hi] - fermi_level)
-            if return_evecs:
-                evecs_list.append(_to_cpu_complex(v[:, band_lo:band_hi]))
-                del v
+            if need_evecs:
+                v_sel = _to_cpu_complex(v[:, band_lo:band_hi])
+                if return_evecs:
+                    evecs_list.append(v_sel)
+                if return_arpes_weights:
+                    amp = z_phase @ v_sel  # type: ignore[operator]
+                    weights_list.append(
+                        np.maximum(np.real(amp * np.conjugate(amp)), 0.0)
+                    )
+                del v_sel, v
 
     if use_energy_window:
-        evals, evecs, band_indices, n_bands_per_k = _pad_band_results(
+        evals, evecs, band_indices, n_bands_per_k, arpes_weights = _pad_band_results(
             evals_list,
             evecs_list if return_evecs else None,
             band_indices_list,
+            weights_list if return_arpes_weights else None,
         )
-        return evals, fermi_level, evecs, int(band_lo), int(band_hi), band_indices, n_bands_per_k
+        return (
+            evals,
+            fermi_level,
+            evecs,
+            int(band_lo),
+            int(band_hi),
+            band_indices,
+            n_bands_per_k,
+            arpes_weights,
+        )
 
     evals = np.array(evals_list)
     evecs = np.stack(evecs_list, axis=0) if return_evecs else None
-    return evals, fermi_level, evecs, int(band_lo), int(band_hi), None, None
+    arpes_weights = None
+    if return_arpes_weights:
+        # Fixed-width n_keep window — pad is unnecessary but keep shape (nk, nb).
+        arpes_weights = np.stack(weights_list, axis=0)
+    return evals, fermi_level, evecs, int(band_lo), int(band_hi), None, None, arpes_weights
 
 
 # ---------------------------------------------------------------------------
@@ -804,8 +877,19 @@ def main() -> None:
             "ARPES comparison cut ('cut V'): kx=0, ky="
             f"{DEFAULT_ARPES_KY_MIN:g}→{DEFAULT_ARPES_KY_MAX:g} Å⁻¹ with "
             f"{DEFAULT_ARPES_KY_NPTS} points, i.e. along the bisector of the "
-            "two layers' Dirac points. Saves eigenvalues/eigenvectors "
-            "within --energy-window-ev of E_F."
+            "two layers' Dirac points. Saves eigenvalues and ARPES weights "
+            "W^λ(p_z)=|∑_i c_i^λ exp(−i p_z z_i)|² within --energy-window-ev "
+            "of E_F (full eigenvectors are not saved)."
+        ),
+    )
+    p.add_argument(
+        "--arpes-pz",
+        type=float,
+        default=DEFAULT_ARPES_PZ,
+        help=(
+            "Out-of-plane photoelectron momentum k⊥ (Å⁻¹) used to form "
+            f"ARPES weights when --arpes-ky-path is set (default "
+            f"{DEFAULT_ARPES_PZ:g}; hν≈95 eV)."
         ),
     )
     p.add_argument(
@@ -813,9 +897,9 @@ def main() -> None:
         type=float,
         default=None,
         help=(
-            "When set, save all bands with |E − E_F| ≤ this value (eV) and their "
-            f"eigenvectors. Default {DEFAULT_ARPES_ENERGY_WINDOW_EV} for "
-            "--arpes-ky-path."
+            "When set, save all bands with |E − E_F| ≤ this value (eV). "
+            f"Default {DEFAULT_ARPES_ENERGY_WINDOW_EV} for --arpes-ky-path "
+            "(with ARPES weights W^λ; eigenvectors only if --save-eigenvectors)."
         ),
     )
     p.add_argument(
@@ -872,7 +956,7 @@ def main() -> None:
     if args.arpes_ky_path:
         if args.energy_window_ev is None:
             args.energy_window_ev = DEFAULT_ARPES_ENERGY_WINDOW_EV
-        args.save_eigenvectors = True
+        # ARPES path saves W^λ(p_z), not full eigenvectors (unless explicitly requested).
         if args.output_dir == DEFAULT_OUTPUT_DIR:
             args.output_dir = DEFAULT_ARPES_OUTPUT_DIR
     cli_hyperparams = collect_workflow_hyperparams(args, _unknown)
@@ -976,7 +1060,9 @@ def main() -> None:
             flush=True,
         )
         print(
-            f"  energy window: |E − E_F| ≤ {args.energy_window_ev:g} eV",
+            f"  energy window: |E − E_F| ≤ {args.energy_window_ev:g} eV; "
+            f"saving W^λ(p_z) at p_z={float(args.arpes_pz):g} Å⁻¹"
+            + (" (+ evecs)" if args.save_eigenvectors else " (no evecs)"),
             flush=True,
         )
     elif args.k_mesh is not None:
@@ -1115,7 +1201,9 @@ def main() -> None:
         os.makedirs(out_dir, exist_ok=True)
 
         n_work = len(work_items)
-        saver = np.savez_compressed if (args.compressed or args.save_eigenvectors) else np.savez
+        saver = np.savez_compressed if (
+            args.compressed or args.save_eigenvectors or args.arpes_ky_path
+        ) else np.savez
 
         n_kpts_path = (
             len(kvec_cart_path) if use_cartesian_k else len(kvec_red)  # type: ignore[arg-type]
@@ -1184,12 +1272,21 @@ def main() -> None:
                     is_sk=tb_canonical.startswith("ACSF_hoppings_sk"),
                     extra_hp=cli_hyperparams or None,
                     return_evecs=bool(args.save_eigenvectors),
+                    return_arpes_weights=bool(args.arpes_ky_path),
+                    arpes_pz=float(args.arpes_pz),
                     n_keep=DEFAULT_N_BANDS_EACH_SIDE,
                     energy_window_ev=args.energy_window_ev,
                 )
-                evals, fermi_level, evecs, band_lo, band_hi, band_indices, n_bands_per_k = (
-                    band_result
-                )
+                (
+                    evals,
+                    fermi_level,
+                    evecs,
+                    band_lo,
+                    band_hi,
+                    band_indices,
+                    n_bands_per_k,
+                    arpes_weights,
+                ) = band_result
             except Exception as exc:
                 print(
                     f"\n  Warning: band structure failed for sample {sample_idx:04d}: "
@@ -1213,7 +1310,7 @@ def main() -> None:
                 mean_structure=np.bool_(bool(args.mean_structure)),
                 mean_tb=np.bool_(bool(args.mean_tb)),
                 arpes_ky_path=np.bool_(bool(args.arpes_ky_path)),
-                # Geometry needed by ARPES intensity (plot_arpes_tblg_band_gap).
+                # Geometry (diagnostic / legacy); intensity uses precomputed weights.
                 positions=np.asarray(relaxed.get_positions(), dtype=np.float64),
                 cell=np.asarray(relaxed.get_cell(), dtype=np.float64),
                 sample_index=np.int64(sample_idx),
@@ -1232,17 +1329,23 @@ def main() -> None:
                 payload["n_bands_per_k"] = n_bands_per_k
             if evecs is not None:
                 payload["evecs"] = evecs
+            if arpes_weights is not None:
+                # W^λ(p_z) = |∑_i c_i^λ exp(−i p_z z_i)|², aligned with evals.
+                payload["arpes_weights"] = np.asarray(arpes_weights, dtype=np.float64)
+                payload["arpes_pz"] = np.float64(args.arpes_pz)
             if arpes_probe_mid is not None:
                 payload["arpes_probe_k"] = np.asarray(arpes_probe_mid, dtype=np.float64)
-                payload["arpes_path"] = np.array(
-                    "perp_KK_mid", dtype=object
-                )
+                payload["arpes_path"] = np.array("cut_V_kx0", dtype=object)
 
             saver(npz_path, **payload)
 
             n_done += 1
             n_bands = evals.shape[1] if evals.ndim == 2 else 0
-            extra = f"  evecs={evecs.shape}" if evecs is not None else ""
+            extra = ""
+            if arpes_weights is not None:
+                extra += f"  arpes_weights={arpes_weights.shape}"
+            if evecs is not None:
+                extra += f"  evecs={evecs.shape}"
             print(
                 f"done  evals=({n_kpts_path}, {n_bands}){extra}  "
                 f"E_F={fermi_level:.4f} eV  → {os.path.basename(npz_path)}",

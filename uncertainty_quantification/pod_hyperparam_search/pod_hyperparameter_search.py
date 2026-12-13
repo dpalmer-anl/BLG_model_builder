@@ -124,17 +124,17 @@ GRID: dict[str, list] = {
     "two_body_radial":    list(range(6, 14, 1)),  # 6, 7, …, 14
     "three_body_radial":  [4, 6, 8,10],
     "three_body_angular": [4, 6,8],
-    "four_body_radial":   [2], 
-    "four_body_angular":  [2], 
-    "five_body_radial":   [0], 
-    "five_body_angular":  [0], 
+    "four_body_radial":   [4,6], 
+    "four_body_angular":  [4,6], 
+    "five_body_radial":   [2], 
+    "five_body_angular":  [2], 
     "six_body_radial":    [0],
     "six_body_angular":   [0],
     "seven_body_radial":  [0],
     "seven_body_angular": [0],
     "regularization":     [1e-12],
     "weight_energy":      [100.0],
-    "weight_force":       [1.0],
+    "weight_force":       [0.0],
     "bessel_polynomial_degree": [8],
     "inverse_polynomial_degree": [12],
 }
@@ -373,6 +373,10 @@ def _is_valid_config(cfg: dict) -> bool:
             return False   # angular must be enabled if radial is
         if a > r:
             return False
+    # Angular chain across body orders (LAMMPS ML-POD):
+    # higher-body angular degree must be ≤ the previous body order's.
+    if a4 > a3 or a5 > a4 or a6 > a5 or a7 > a6:
+        return False
     bessel = int(cfg["bessel_polynomial_degree"])
     inverse = int(cfg["inverse_polynomial_degree"])
     if bessel < 0 or inverse < 0:
@@ -1221,13 +1225,27 @@ def _run_trial(
 
     # --- TBLG relaxation ---------------------------------------------------
     all_tblg_ok = True
+    prior_failed_theta: Optional[float] = None  # set when an angle fails; skips the rest
 
     for theta in TBLG_THETAS:
+        # If the previous angle failed, skip this one and mark it as a fail
+        # rather than wasting time on a relaxation that is very likely to fail too.
+        if prior_failed_theta is not None:
+            tr = _tblg_skipped_after_prior_angle_failed(prior_failed_theta)
+            result["tblg"][str(theta)] = tr
+            all_tblg_ok = False
+            print(
+                f"  [tblg θ={theta}°] skipped — θ={prior_failed_theta:g}° failed",
+                flush=True,
+            )
+            continue
+
         atoms0 = tblg_cache.get(theta)
 
         if atoms0 is None:
             result["tblg"][str(theta)] = {"skipped": "flatgraphene not installed"}
             all_tblg_ok = False
+            prior_failed_theta = theta
             continue
 
         print(f"  [tblg θ={theta}°] n_atoms={len(atoms0)} relaxing…", flush=True)
@@ -1262,6 +1280,7 @@ def _run_trial(
 
         if not passed:
             all_tblg_ok = False
+            prior_failed_theta = theta
 
     result["meets_all_criteria"] = bool(
         result["test_energy_rmse_per_atom_eV"] is not None

@@ -1,0 +1,152 @@
+Wrote REBO potential /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/potentials/CH.rebo from REBO_best_fit_params_estimate.npz (n=7)
+Wrote KC potential /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/potentials/kc.KC from Kolmogorov_Crespi_best_fit_params_estimate.npz (n=8)
+  θ=0.6616°  building flat TBLG …
+  θ=0.6616°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.6616deg/REBO+Kolmogorov_Crespi_estimate_theta0.6616deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=3.405182e-03 eV/Å
+  REBO+KC CG pass 2: fmax=3.792342e-03 eV/Å
+  REBO+KC CG pass 3: fmax=2.872468e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.474011e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.050718e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.050718e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.050718e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.050718e-03 eV/Å
+  REBO+KC CG done: E=-217986.977089  E/atom=-7.413514  fmax=1.054575e-03 eV/Å
+  θ=0.6616°  A1=0.1480  A2=0.1480  A3=0.1480 Å
+  θ=0.7351°  building flat TBLG …
+  θ=0.7351°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.7351deg/REBO+Kolmogorov_Crespi_estimate_theta0.7351deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=3.219568e-03 eV/Å
+  REBO+KC CG pass 2: fmax=2.999794e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.667893e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.478470e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.478470e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.478470e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.478470e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.478470e-03 eV/Å
+  REBO+KC CG done: E=-176173.047012  E/atom=-7.413442  fmax=1.500184e-03 eV/Å
+  θ=0.7351°  A1=0.1374  A2=0.1374  A3=0.1374 Å
+  θ=0.83°  building flat TBLG …
+  θ=0.83°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.83deg/REBO+Kolmogorov_Crespi_estimate_theta0.83deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=2.595900e-03 eV/Å
+  REBO+KC CG pass 2: fmax=4.035897e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.951462e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.422481e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.240458e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.240458e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.240458e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.240458e-03 eV/Å
+  REBO+KC CG done: E=-138807.765293  E/atom=-7.413361  fmax=1.245480e-03 eV/Å
+  θ=0.83°  A1=0.1243  A2=0.1243  A3=0.1243 Å
+  θ=0.88°  building flat TBLG …
+  θ=0.88°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.88deg/REBO+Kolmogorov_Crespi_estimate_theta0.88deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=3.144499e-03 eV/Å
+  REBO+KC CG pass 2: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.821831e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.821831e-03 eV/Å
+  REBO+KC CG done: E=-125107.265193  E/atom=-7.413325  fmax=1.866941e-03 eV/Å
+  θ=0.88°  A1=0.1200  A2=0.1200  A3=0.1200 Å
+  θ=0.93°  building flat TBLG …
+  θ=0.93°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.93deg/REBO+Kolmogorov_Crespi_estimate_theta0.93deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=3.519108e-03 eV/Å
+  REBO+KC CG pass 2: fmax=3.157881e-03 eV/Å
+  REBO+KC CG pass 3: fmax=2.901948e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.581444e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.224687e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.178439e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.117517e-03 eV/Å
+  REBO+KC CG pass 8: fmax=7.397153e-04 eV/Å
+  REBO+KC CG done: E=-112118.572645  E/atom=-7.413288  fmax=7.538609e-04 eV/Å
+  θ=0.93°  A1=0.1116  A2=0.1116  A3=0.1116 Å
+  θ=0.99°  building flat TBLG …
+  θ=0.99°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta0.99deg/REBO+Kolmogorov_Crespi_estimate_theta0.99deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=6.192945e-03 eV/Å
+  REBO+KC CG pass 2: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.929850e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.929850e-03 eV/Å
+  REBO+KC CG done: E=-99841.654432  E/atom=-7.413250  fmax=1.961899e-03 eV/Å
+  θ=0.99°  A1=0.1021  A2=0.1021  A3=0.1021 Å
+  θ=1.05°  building flat TBLG …
+  θ=1.05°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.05deg/REBO+Kolmogorov_Crespi_estimate_theta1.05deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=5.151273e-03 eV/Å
+  REBO+KC CG pass 2: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 3: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 4: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 5: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 6: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 7: fmax=3.162050e-03 eV/Å
+  REBO+KC CG pass 8: fmax=3.162050e-03 eV/Å
+  REBO+KC CG done: E=-88276.512596  E/atom=-7.413211  fmax=3.213810e-03 eV/Å
+  θ=1.05°  A1=0.0930  A2=0.0930  A3=0.0930 Å
+  θ=1.08°  building flat TBLG …
+  θ=1.08°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.08deg/REBO+Kolmogorov_Crespi_estimate_theta1.08deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=5.703405e-03 eV/Å
+  REBO+KC CG pass 2: fmax=2.097018e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.559127e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.353427e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.353427e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.353427e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.353427e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.353427e-03 eV/Å
+  REBO+KC CG done: E=-82760.863459  E/atom=-7.413191  fmax=1.394395e-03 eV/Å
+  θ=1.08°  A1=0.0901  A2=0.0901  A3=0.0901 Å
+  θ=1.12°  building flat TBLG …
+  θ=1.12°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.12deg/REBO+Kolmogorov_Crespi_estimate_theta1.12deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=7.209931e-03 eV/Å
+  REBO+KC CG pass 2: fmax=1.074648e-03 eV/Å
+  REBO+KC CG pass 3: fmax=6.375916e-04 eV/Å
+  REBO+KC CG pass 4: fmax=5.947828e-04 eV/Å
+  REBO+KC CG pass 5: fmax=3.807005e-04 eV/Å
+  REBO+KC CG pass 6: fmax=3.495000e-04 eV/Å
+  REBO+KC CG pass 7: fmax=3.495000e-04 eV/Å
+  REBO+KC CG pass 8: fmax=3.495000e-04 eV/Å
+  REBO+KC CG done: E=-77423.158056  E/atom=-7.413171  fmax=3.505909e-04 eV/Å
+  θ=1.12°  A1=0.0873  A2=0.0873  A3=0.0873 Å
+  θ=1.16°  building flat TBLG …
+  θ=1.16°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.16deg/REBO+Kolmogorov_Crespi_estimate_theta1.16deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=4.386087e-03 eV/Å
+  REBO+KC CG pass 2: fmax=2.110501e-03 eV/Å
+  REBO+KC CG pass 3: fmax=1.419166e-03 eV/Å
+  REBO+KC CG pass 4: fmax=1.770292e-03 eV/Å
+  REBO+KC CG pass 5: fmax=1.620508e-03 eV/Å
+  REBO+KC CG pass 6: fmax=1.161281e-03 eV/Å
+  REBO+KC CG pass 7: fmax=1.170195e-03 eV/Å
+  REBO+KC CG pass 8: fmax=1.017142e-03 eV/Å
+  REBO+KC CG done: E=-72263.392078  E/atom=-7.413151  fmax=1.028325e-03 eV/Å
+  θ=1.16°  A1=0.0816  A2=0.0816  A3=0.0816 Å
+  θ=1.2°  building flat TBLG …
+  θ=1.2°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.2deg/REBO+Kolmogorov_Crespi_estimate_theta1.2deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=4.332078e-03 eV/Å
+  REBO+KC CG pass 2: fmax=3.224905e-03 eV/Å
+  REBO+KC CG pass 3: fmax=2.540051e-03 eV/Å
+  REBO+KC CG pass 4: fmax=2.540051e-03 eV/Å
+  REBO+KC CG pass 5: fmax=2.540051e-03 eV/Å
+  REBO+KC CG pass 6: fmax=2.540051e-03 eV/Å
+  REBO+KC CG pass 7: fmax=2.540051e-03 eV/Å
+  REBO+KC CG pass 8: fmax=2.540051e-03 eV/Å
+  REBO+KC CG done: E=-67281.568867  E/atom=-7.413130  fmax=2.605912e-03 eV/Å
+  θ=1.2°  A1=0.0770  A2=0.0770  A3=0.0770 Å
+  θ=1.47°  building flat TBLG …
+  θ=1.47°  relaxing REBO+KC → /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/theta1.47deg/REBO+Kolmogorov_Crespi_estimate_theta1.47deg_relaxed.traj
+  REBO+KC CG pass 1: fmax=2.468477e-03 eV/Å
+  REBO+KC CG pass 2: fmax=1.633836e-03 eV/Å
+  REBO+KC CG pass 3: fmax=9.301760e-04 eV/Å
+  REBO+KC CG pass 4: fmax=9.301760e-04 eV/Å
+  REBO+KC CG pass 5: fmax=9.301760e-04 eV/Å
+  REBO+KC CG pass 6: fmax=9.301760e-04 eV/Å
+  REBO+KC CG pass 7: fmax=9.301760e-04 eV/Å
+  REBO+KC CG pass 8: fmax=9.301760e-04 eV/Å
+  REBO+KC CG done: E=-45041.577728  E/atom=-7.413031  fmax=9.568008e-04 eV/Å
+  θ=1.47°  A1=0.0571  A2=0.0571  A3=0.0571 Å
+Loaded 6 TEM PLD A₁ point(s) from /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/data/pld_amp_data_Torsional_periodic_lattice_distortions.xlsx
+  Wrote /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/elastic_basis_A123_vs_twist_angle.png
+  Wrote /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/elastic_basis_A456_vs_twist_angle.png
+Wrote /mnt/c/Users/Daniel/Documents/research/BLG_model_builder/uncertainty_quantification/trajectories/relaxation/REBO+Kolmogorov_Crespi_estimate/Tbest/inplane_elastic_coeffs_vs_twist.csv
+Done.
+EXIT:0

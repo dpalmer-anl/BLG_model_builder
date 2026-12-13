@@ -1,0 +1,14 @@
+=== [163/187] /home/dpalmer/miniconda3/envs/blg_uq/bin/python run_MCMC.py -m ACSF_hoppings_sk -M 14 -W 4 -B 2.0 ===
+[EMCEE] data_split_seed=42
+[timing] starting get_MCMC_inputs ...
+[timing] get_MCMC_inputs: 5.35s
+hopping  MAE from best fit = 0.0036842979196065762
+weights = {'energy': 0.0, 'forces': 0.0, 'hopping': np.float64(0.0004351584969560136)}
+[timing] get_C0 (best-fit cost eval): 0.03s
+C0 (weighted SSE at best fit): 0.012431686091350284
+T = T_weight * C0 / n_params: 0.00017759551559071835
+running MCMC for ACSF_hoppings_sk_M_14_W_4
+nwalkers = 280
+Serial MCMC: OMP/BLAS thread env clamped to 1 per process (OMP_NUM_THREADS='1')
+starting walkers
+running 20000

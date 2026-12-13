@@ -33,6 +33,7 @@ UQ_LAMMPS_MODELS = frozenset(
         "TETB_POD",
         "Tersoff+DRIP",
         "Tersoff+Kolmogorov_Crespi",
+        "REBO+Kolmogorov_Crespi",
         "POD+extep+ILP",
         "POD+LJ_continuum",
     }
@@ -134,29 +135,74 @@ def _pod_hyperparams_from_csv_identity(
     pod_index: int,
     pod_hash: str,
 ) -> Dict[str, Any]:
-    """Resolve and validate ``POD_index`` + hash against the search CSV/cache."""
-    from blg_model_builder.pod_model_selection import pod_hyperparams_for_index
+    """
+    Resolve ``POD_index`` + hash against the search CSV/cache.
 
-    pod_hp, pod_cutoff, h = pod_hyperparams_for_index(
-        int(pod_index),
-        require_fit_cache=True,
+    Prefer the hash embedded in the ensemble folder name.  The live
+    ``pod_hyperparam_search.csv`` row for the same index may have been
+    regenerated (different hash); in that case look up the historical hash in
+    the default CSV and ``hyperparam_results/pod_hyperparam_search.csv``.
+    """
+    from blg_model_builder.pod_model_selection import (
+        _pod_dir,
+        load_pod_search_results,
+        pod_hyperparam_search_cache_paths,
+        pod_hyperparams_for_index,
+        pod_hyperparams_from_row,
     )
-    if str(h).lower() != str(pod_hash).lower():
-        raise ValueError(
-            f"Ensemble folder identifies POD_index={int(pod_index)} "
-            f"hash={pod_hash}, but CSV row {int(pod_index)} has hash={h}. "
-            "Regenerate the MCMC ensemble for the current CSV."
+
+    want = str(pod_hash).strip().lower()
+
+    # Fast path: live CSV row matches the ensemble folder hash and has a cache.
+    try:
+        pod_hp, pod_cutoff, h = pod_hyperparams_for_index(
+            int(pod_index),
+            require_fit_cache=True,
         )
-    return {"pod_hyperparams": pod_hp, "pod_cutoff": pod_cutoff, "pod_hash": h}
+        if str(h).lower() == want:
+            return {"pod_hyperparams": pod_hp, "pod_cutoff": pod_cutoff, "pod_hash": h}
+    except FileNotFoundError:
+        pass
+
+    csv_candidates = [
+        None,  # default pod_hyperparam_search.csv
+        _pod_dir() / "hyperparam_results" / "pod_hyperparam_search.csv",
+    ]
+    for csv_path in csv_candidates:
+        try:
+            df = load_pod_search_results(csv_path)
+        except FileNotFoundError:
+            continue
+        hashes = df["hash"].astype(str).str.strip().str.lower()
+        matches = [int(i) for i in df.index[hashes == want].tolist()]
+        if not matches:
+            continue
+        row_i = int(pod_index) if int(pod_index) in matches else matches[0]
+        pod_hp, pod_cutoff, h = pod_hyperparams_from_row(df.iloc[row_i])
+        cache_paths = pod_hyperparam_search_cache_paths(h)
+        if not any(path.is_file() for path in cache_paths):
+            tried = ", ".join(str(p) for p in cache_paths)
+            raise FileNotFoundError(
+                f"No POD fit cache associated with POD_index={int(pod_index)} "
+                f"hash={h}; tried: {tried}"
+            )
+        return {"pod_hyperparams": pod_hp, "pod_cutoff": pod_cutoff, "pod_hash": h}
+
+    raise ValueError(
+        f"Ensemble folder identifies POD_index={int(pod_index)} hash={pod_hash}, "
+        "but no matching CSV row was found (live CSV may list a regenerated hash "
+        "for that index)."
+    )
 
 
 def mcmc_kw_for_model(model_name: str) -> Dict[str, Any]:
     """
     Keyword arguments for :func:`get_MCMC_inputs` from an ensemble folder name.
 
-    For ``POD_energy_POD_index_<i>_<hash>`` folders, row ``i`` in
-    ``pod_hyperparam_search.csv`` must contain the same hash and have an
-    associated search fit cache.
+    For ``POD_energy_POD_index_<i>_<hash>`` folders, hyperparameters are taken
+    from the CSV row matching that hash (preferring row ``i`` when it still
+    matches).  A search fit cache for the hash must exist under
+    ``pod_hyperparam_search_cache/``.
 
     For ``Allegro_energy_ckpt_<tag>`` folders, the checkpoint path is resolved
     by scanning the repository for a ``.ckpt`` file with matching tag.

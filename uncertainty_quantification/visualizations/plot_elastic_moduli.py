@@ -23,7 +23,9 @@ For each successful MCMC ensemble draw, the model's total energy is evaluated
 on every DFT elastic-constant structure (batched), the same quadratic fits are
 applied per mode, and the resulting elastic constants are recorded. The mean
 and std over ensemble draws give the model's elastic constants with
-uncertainty, printed alongside the DFT values for comparison.
+uncertainty, printed alongside the DFT values for comparison.  Coverage of
+the middle 68% credible interval (``np.quantile`` at 0.16 and 0.84) counts
+how many DFT elastic constants fall inside that interval.
 
 Plots show, per stacking, one subplot per strain mode with the ensemble
 mean ± std energy curve overlaid on the DFT energies (no quadratic fit line).
@@ -55,6 +57,7 @@ Examples
     python visualizations/plot_elastic_moduli.py --plot-hyperparam-sweep \\
         --hyperparam-stacking AB --hyperparam-n-samples 30
     python visualizations/plot_elastic_moduli.py --print-beefvdw-elastic
+    python visualizations/plot_elastic_moduli.py --print-rebo-kc-elastic
 
 With no ``--models``, uses the ``POD_energy_POD_index*`` ensemble with the
 lowest NLL on the saved calibration grid.
@@ -75,14 +78,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 from ase.io import read
 
-CSFONT = {"fontname": "sans-serif", "size": 20}
+# Match plot_tblg_bands.py (sans-serif), then bump size above that baseline (20).
+CSFONT = {"fontname": "sans-serif", "size": 28}
+LEGEND_PROP = {"family": CSFONT["fontname"], "size": CSFONT["size"]}
 plt.rcParams.update(
     {
         "font.family": CSFONT["fontname"],
         "font.size": CSFONT["size"],
         "axes.labelsize": CSFONT["size"],
         "axes.titlesize": CSFONT["size"],
-        "legend.fontsize": 15,
+        "legend.fontsize": CSFONT["size"],
         "xtick.labelsize": CSFONT["size"],
         "ytick.labelsize": CSFONT["size"],
     }
@@ -122,6 +127,15 @@ from uq_model_runtime import (  # noqa: E402
     build_uq_calculator,
     is_uq_energy_model,
     mcmc_kw_for_model,
+)
+from cv_ensemble_eval import (  # noqa: E402
+    CV_COLOR,
+    DEFAULT_CV_DIR,
+    DEFAULT_CV_MODEL_NAME,
+    DEFAULT_CV_SUMMARY,
+    DEFAULT_LAMMPS_EXEC,
+    POD_COLOR,
+    evaluate_cv_ensemble_total_energies,
 )
 
 from blg_model_builder.geom_tools import get_bilayer_atoms  # noqa: E402
@@ -897,6 +911,38 @@ def align_result_energies_to_reference_frames(
     return energies
 
 
+def print_rebo_kc_elastic_constants(
+    ref_frames: Sequence,
+    result_frames: Sequence,
+    records: Sequence[dict],
+) -> Dict[str, Dict[str, float]]:
+    """
+    Print elastic constants from literature REBO+KC single-point energies
+    on the DFT elastic-constant geometries (no ensemble / no plots).
+    """
+    from rebo_kc_relax import evaluate_rebo_kc_energies
+
+    print(
+        f"\nEvaluating REBO+KC energies on {len(result_frames)} DFT geometries "
+        "(literature CH.rebo + CH_taper.txt; no uncertainty)…",
+        flush=True,
+    )
+    energies = evaluate_rebo_kc_energies(result_frames)
+    constants_by_stack = compute_elastic_constants_from_result_frames(
+        ref_frames,
+        records,
+        energies_by_frame=energies,
+    )
+    for stacking, constants in constants_by_stack.items():
+        print_reference_elastic_constants(
+            stacking,
+            constants,
+            source_label="REBO+KC",
+            compare_to_reference=True,
+        )
+    return constants_by_stack
+
+
 def print_beefvdw_elastic_constants(
     ref_frames: Sequence,
     dft_frames: Sequence,
@@ -1025,6 +1071,101 @@ def mean_std_constants(
         else:
             model_mean_std[name] = (float("nan"), float("nan"))
     return model_mean_std
+
+
+def middle_68_credible_interval(samples: np.ndarray) -> Tuple[float, float]:
+    """
+    Middle 68% credible interval from ensemble samples via ``np.quantile``.
+
+    Uses the central 68% mass: quantiles at ``(1 − 0.68)/2 = 0.16`` and
+    ``1 − 0.16 = 0.84``.
+    """
+    vals = np.asarray(samples, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        return float("nan"), float("nan")
+    lo, hi = np.quantile(vals, [0.16, 0.84])
+    return float(lo), float(hi)
+
+
+def elastic_constant_68_coverage(
+    per_sample_constants: Sequence[Dict[str, float]],
+    dft_constants: Dict[str, float],
+    *,
+    names: Sequence[str] = CONSTANT_NAMES,
+) -> Tuple[int, int, Dict[str, Dict[str, float]]]:
+    """
+    Count DFT elastic constants that fall in the ensemble middle-68% CI.
+
+    Returns
+    -------
+    n_covered, n_total, details
+        ``details[name]`` has keys ``dft``, ``lo``, ``hi``, ``covered``.
+    """
+    details: Dict[str, Dict[str, float]] = {}
+    n_covered = 0
+    n_total = 0
+    for name in names:
+        dft_val = float(dft_constants.get(name, float("nan")))
+        samples = np.array(
+            [float(c[name]) for c in per_sample_constants if name in c],
+            dtype=float,
+        )
+        lo, hi = middle_68_credible_interval(samples)
+        covered = bool(
+            np.isfinite(dft_val) and np.isfinite(lo) and np.isfinite(hi)
+            and lo <= dft_val <= hi
+        )
+        if np.isfinite(dft_val) and np.isfinite(lo) and np.isfinite(hi):
+            n_total += 1
+            if covered:
+                n_covered += 1
+        details[name] = {
+            "dft": dft_val,
+            "lo": lo,
+            "hi": hi,
+            "covered": float(covered),
+        }
+    return n_covered, n_total, details
+
+
+def print_elastic_constant_68_coverage(
+    model_name: str,
+    stacking: str,
+    per_sample_constants: Sequence[Dict[str, float]],
+    dft_constants: Dict[str, float],
+) -> Tuple[int, int]:
+    """
+    Print per-constant middle-68% CI coverage vs DFT (GPa) and return counts.
+    """
+    n_covered, n_total, details = elastic_constant_68_coverage(
+        per_sample_constants, dft_constants,
+    )
+    print(
+        f"\n{stacking} {model_name} middle-68% credible-interval coverage "
+        f"(np.quantile 0.16–0.84):",
+        flush=True,
+    )
+    for name in CONSTANT_NAMES:
+        info = details[name]
+        dft_gpa = info["dft"] * EV_A3_TO_GPA
+        lo_gpa = info["lo"] * EV_A3_TO_GPA
+        hi_gpa = info["hi"] * EV_A3_TO_GPA
+        flag = "IN" if info["covered"] else "OUT"
+        if not (np.isfinite(info["dft"]) and np.isfinite(info["lo"])):
+            print(f"  {name}: skipped (non-finite DFT or ensemble CI)", flush=True)
+            continue
+        print(
+            f"  {name}: DFT {dft_gpa:10.3f} GPa  "
+            f"CI [{lo_gpa:.3f}, {hi_gpa:.3f}] GPa  → {flag}",
+            flush=True,
+        )
+    print(
+        f"  Coverage: {n_covered}/{n_total} DFT elastic constants "
+        f"inside the middle-68% CI",
+        flush=True,
+    )
+    return n_covered, n_total
 
 
 def _pod_valid_two_body_radial_values(
@@ -1282,7 +1423,7 @@ def plot_elastic_moduli_hyperparam_sweep(
         full_handles,
         full_labels,
         loc="center left",
-        prop={"family": CSFONT["fontname"], "size": 14},
+        prop=LEGEND_PROP,
         frameon=True,
     )
 
@@ -1314,6 +1455,7 @@ def plot_stack_elastic_moduli(
     dft_energies_by_frame: Optional[np.ndarray] = None,
     figures_dir: Path,
     dpi: int = 150,
+    color: str = POD_COLOR,
 ) -> Path:
     """
     Per-mode subplots of ensemble mean ± std energy vs strain, optionally
@@ -1344,10 +1486,12 @@ def plot_stack_elastic_moduli(
         mean_rel = np.mean(model_rel, axis=1)
         std_rel = np.std(model_rel, axis=1)
 
-        (line_mean,) = ax.plot(deltas, mean_rel, "-", color="C0", lw=2.0, zorder=2, label="ensemble mean")
+        (line_mean,) = ax.plot(
+            deltas, mean_rel, "-", color=color, lw=2.0, zorder=2, label="ensemble mean",
+        )
         band = ax.fill_between(
             deltas, mean_rel - std_rel, mean_rel + std_rel,
-            alpha=0.3, color="C0", zorder=1, label="ensemble std",
+            alpha=0.3, color=color, zorder=1, label="ensemble std",
         )
 
         line_dft = None
@@ -1375,13 +1519,181 @@ def plot_stack_elastic_moduli(
             legend_handles,
             legend_labels,
             loc="lower right",
-            prop={"family": CSFONT["fontname"], "size": 15},
+            prop=LEGEND_PROP,
             frameon=True,
         )
 
     fig.suptitle(f"{stacking} stacking", fontsize=CSFONT["size"], fontname=CSFONT["fontname"])
     fig.tight_layout()
     out = figures_dir / f"{model_name}_{stacking}_elastic_constants.png"
+    fig.savefig(out, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  wrote {out}", flush=True)
+    return out
+
+
+def plot_stack_elastic_moduli_compare(
+    stacking: str,
+    geom: StackGeometry,
+    series: Sequence[Tuple[str, np.ndarray, str]],
+    *,
+    dft_energies_by_frame: Optional[np.ndarray] = None,
+    figures_dir: Path,
+    dpi: int = 150,
+    out_stem: str = "CV_MCMC",
+) -> Path:
+    """Overlay multiple ensemble mean±std ΔE vs strain curves (+ optional DFT).
+
+    ``series`` entries are ``(label, energy_ensemble[n_frames, n_ok], color)``.
+    """
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(2, 3, figsize=(14.0, 8.5))
+    axes_flat = axes.ravel()
+    legend_handles: List = []
+    legend_labels: List[str] = []
+    show_dft = dft_energies_by_frame is not None
+
+    for ax_idx, mode in enumerate(MODES):
+        ax = axes_flat[ax_idx]
+        if mode not in geom.mode_deltas:
+            ax.set_title(f"mode {mode} (missing)", fontdict=CSFONT)
+            ax.axis("off")
+            continue
+
+        deltas = geom.mode_deltas[mode]
+        idx = geom.mode_frame_indices[mode]
+        i0 = int(np.argmin(np.abs(deltas)))
+
+        for label, energy_ens, color in series:
+            model_e = energy_ens[idx, :]
+            model_rel = model_e - model_e[i0 : i0 + 1, :]
+            mean_rel = np.mean(model_rel, axis=1)
+            std_rel = np.std(model_rel, axis=1)
+            (line_mean,) = ax.plot(
+                deltas, mean_rel, "-", color=color, lw=2.0, zorder=2,
+                label=f"{label} mean",
+            )
+            band = ax.fill_between(
+                deltas, mean_rel - std_rel, mean_rel + std_rel,
+                alpha=0.22, color=color, zorder=1, label=f"{label} std",
+            )
+            if ax_idx == 0:
+                legend_handles.extend([line_mean, band])
+                legend_labels.extend([f"{label} mean", f"{label} std"])
+
+        if show_dft:
+            dft_e = dft_energies_by_frame[idx]
+            dft_rel = dft_e - dft_e[i0]
+            (line_dft,) = ax.plot(
+                deltas, dft_rel, "o-", color="C2", ms=7, zorder=3, label="DFT",
+            )
+            if ax_idx == 0:
+                legend_handles.append(line_dft)
+                legend_labels.append("DFT")
+
+        ax.set_xlabel(r"strain $\delta$", fontdict=CSFONT)
+        ax.set_ylabel(r"$\Delta E$ (eV)", fontdict=CSFONT)
+        ax.set_title(MODE_TITLE[mode], fontdict=CSFONT)
+        ax.grid(True, alpha=0.3)
+
+    legend_ax = axes_flat[-1]
+    legend_ax.axis("off")
+    if legend_handles:
+        legend_ax.legend(
+            legend_handles,
+            legend_labels,
+            loc="lower right",
+            prop=LEGEND_PROP,
+            frameon=True,
+        )
+
+    fig.suptitle(f"{stacking} stacking", fontsize=CSFONT["size"], fontname=CSFONT["fontname"])
+    fig.tight_layout()
+    out = figures_dir / f"{out_stem}_{stacking}_elastic_constants_compare.png"
+    fig.savefig(out, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  wrote {out}", flush=True)
+    return out
+
+
+def plot_elastic_constants_histograms_compare(
+    stacking: str,
+    series: Sequence[Tuple[str, Sequence[Dict[str, float]], str]],
+    *,
+    dft_constants: Optional[Dict[str, float]] = None,
+    figures_dir: Path,
+    dpi: int = 150,
+    n_bins: int = 30,
+    out_stem: str = "CV_MCMC",
+) -> Path:
+    """Overlay histograms of elastic constants for multiple ensembles."""
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    fig, axes = plt.subplots(3, 3, figsize=(14.0, 12.0))
+    axes_flat = axes.ravel()
+    dft_constants = dft_constants or {}
+    legend_handles = None
+    legend_labels = None
+
+    for ax_idx, name in enumerate(HIST_NAMES):
+        ax = axes_flat[ax_idx]
+        is_poisson = name in POISSON_NAMES
+        plotted = False
+        for label, per_sample, color in series:
+            raw = np.array([c[name] for c in per_sample], dtype=float)
+            vals = raw if is_poisson else raw * EV_A3_TO_GPA
+            vals = vals[np.isfinite(vals)]
+            if vals.size == 0:
+                continue
+            _n, _e, patches = ax.hist(
+                vals,
+                bins=n_bins,
+                density=True,
+                color=color,
+                alpha=0.45,
+                edgecolor="white",
+                linewidth=0.5,
+                label=label,
+                zorder=2,
+            )
+            plotted = True
+            if legend_handles is None:
+                legend_handles = []
+                legend_labels = []
+            if label not in legend_labels:
+                legend_handles.append(patches[0])
+                legend_labels.append(label)
+
+        dft_raw = float(dft_constants.get(name, float("nan")))
+        dft_mark = dft_raw if is_poisson else dft_raw * EV_A3_TO_GPA
+        if np.isfinite(dft_mark):
+            dft_line = ax.axvline(
+                dft_mark, color="C2", lw=2.0, zorder=3, label="DFT",
+            )
+            if legend_handles is not None and "DFT" not in legend_labels:
+                legend_handles.append(dft_line)
+                legend_labels.append("DFT")
+
+        if not plotted:
+            ax.set_title(f"{CONSTANT_TITLE[name]} (no data)", fontdict=CSFONT)
+            ax.axis("off")
+            continue
+        ax.set_title(CONSTANT_TITLE[name], fontdict=CSFONT)
+        ax.set_xlabel("GPa" if not is_poisson else "—", fontdict=CSFONT)
+        ax.set_ylabel("density", fontdict=CSFONT)
+        ax.grid(True, alpha=0.25)
+
+    for j in range(len(HIST_NAMES), len(axes_flat)):
+        axes_flat[j].axis("off")
+    if legend_handles is not None:
+        axes_flat[-1].legend(
+            legend_handles, legend_labels, loc="center", prop=LEGEND_PROP, frameon=True,
+        )
+
+    fig.suptitle(
+        f"{stacking} stacking", fontsize=CSFONT["size"], fontname=CSFONT["fontname"],
+    )
+    fig.tight_layout()
+    out = figures_dir / f"{out_stem}_{stacking}_elastic_constants_histogram_compare.png"
     fig.savefig(out, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
     print(f"  wrote {out}", flush=True)
@@ -1398,6 +1710,7 @@ def plot_elastic_constants_histograms(
     figures_dir: Path,
     dpi: int = 150,
     n_bins: int = 30,
+    color: str = POD_COLOR,
 ) -> Path:
     """Histogram of each Cᵢⱼ (GPa) and Poisson ratio with optional DFT / experiment."""
     figures_dir.mkdir(parents=True, exist_ok=True)
@@ -1432,7 +1745,8 @@ def plot_elastic_constants_histograms(
         _n_hist, _edges, patches = ax.hist(
             vals,
             bins=n_bins,
-            color="C0",
+            density=True,
+            color=color,
             alpha=0.75,
             edgecolor="white",
             linewidth=0.5,
@@ -1466,8 +1780,11 @@ def plot_elastic_constants_histograms(
                 legend_labels.append("DFT")
 
         ax.set_xlabel("" if is_poisson else "GPa", fontdict=CSFONT)
-        ax.set_ylabel("count", fontdict=CSFONT)
+        ax.set_ylabel("density", fontdict=CSFONT)
         ax.set_title(CONSTANT_TITLE[name], fontdict=CSFONT)
+        # C11 spans a wide GPa range; two ticks avoid overlapping labels.
+        if name == "C11" and vals.size:
+            ax.set_xticks([float(np.min(vals)), float(np.max(vals))])
         ax.grid(True, alpha=0.3, axis="y")
 
     for ax in axes_flat[len(HIST_NAMES):-1]:
@@ -1480,7 +1797,7 @@ def plot_elastic_constants_histograms(
             legend_handles,
             legend_labels,
             loc="lower right",
-            prop={"family": CSFONT["fontname"], "size": 15},
+            prop=LEGEND_PROP,
             frameon=True,
         )
 
@@ -1507,6 +1824,25 @@ def main() -> None:
         epilog=__doc__,
     )
     add_energy_models_arg(p, required=False)
+    p.add_argument(
+        "--cv-ensemble",
+        action="store_true",
+        help=(
+            "Use the within-SE POD CV fold ensemble "
+            f"({DEFAULT_CV_MODEL_NAME}); plotted in red."
+        ),
+    )
+    p.add_argument(
+        "--compare-cv-mcmc",
+        action="store_true",
+        help=(
+            "Evaluate CV and MCMC (--models, default POD_index_96) ensembles, "
+            "write separate figures for each, and overlay-comparison figures."
+        ),
+    )
+    p.add_argument("--cv-dir", type=Path, default=DEFAULT_CV_DIR)
+    p.add_argument("--cv-summary", type=Path, default=DEFAULT_CV_SUMMARY)
+    p.add_argument("--lammps-exec", type=Path, default=DEFAULT_LAMMPS_EXEC)
     p.add_argument("--ensemble-dir", default=DEFAULT_ENSEMBLE_DIR)
     p.add_argument(
         "--temperature", type=float, default=None,
@@ -1539,6 +1875,14 @@ def main() -> None:
     p.add_argument(
         "--dft-xyz", type=Path, default=DEFAULT_DFT_XYZ,
         help="DFT single-point elastic-constant structures (default: data/blg_elastic_constants_structures.xyz).",
+    )
+    p.add_argument(
+        "--print-rebo-kc-elastic",
+        action="store_true",
+        help=(
+            "Compute and print elastic constants from literature REBO+KC "
+            "single-point energies on DFT geometries (no ensemble, no plots)."
+        ),
     )
     p.add_argument(
         "--print-beefvdw-elastic",
@@ -1618,6 +1962,11 @@ def main() -> None:
     for stacking, constants in dft_constants.items():
         print_dft_elastic_constants(stacking, constants)
 
+    if args.print_rebo_kc_elastic:
+        print_rebo_kc_elastic_constants(ref_frames, result_frames, records)
+        if not args.models and not args.plot_hyperparam_sweep and not args.print_beefvdw_elastic:
+            return
+
     if args.print_beefvdw_elastic:
         if not beefvdw_xyz.is_file():
             p.error(f"BEEF-vdW elastic-constant file not found: {beefvdw_xyz}")
@@ -1633,7 +1982,20 @@ def main() -> None:
         [a.get_potential_energy() for a in result_frames], dtype=float,
     )
 
-    if args.models:
+    default_mcmc_model = "POD_energy_POD_index_19_b9314f56bf33f5d1"
+
+    if args.compare_cv_mcmc:
+        mcmc_models = (
+            expand_model_patterns(args.models, args.ensemble_dir)
+            if args.models
+            else [default_mcmc_model]
+        )
+        if not mcmc_models:
+            p.error("No MCMC models matched --models for --compare-cv-mcmc.")
+        models = []  # handled in dedicated compare block below
+    elif args.cv_ensemble:
+        models = [DEFAULT_CV_MODEL_NAME]
+    elif args.models:
         models = expand_model_patterns(args.models, args.ensemble_dir)
         if not models:
             p.error("No models matched --models patterns.")
@@ -1650,10 +2012,163 @@ def main() -> None:
         except ValueError as exc:
             p.error(str(exc))
 
+    if args.compare_cv_mcmc:
+        print(
+            f"\n[compare-cv-mcmc] CV={DEFAULT_CV_MODEL_NAME}  "
+            f"MCMC={mcmc_models}  n_samples={args.n_samples}",
+            flush=True,
+        )
+        print(f"\n--- Model: {DEFAULT_CV_MODEL_NAME} (CV within-SE) ---", flush=True)
+        cv_energy, _used = evaluate_cv_ensemble_total_energies(
+            list(result_frames),
+            cv_dir=Path(args.cv_dir),
+            cv_summary=Path(args.cv_summary),
+            lammps_exec=Path(args.lammps_exec),
+        )
+        cv_n = int(cv_energy.shape[1])
+        print(f"  {cv_n} successful CV ensemble member(s)", flush=True)
+
+        mcmc_name = mcmc_models[0]
+        print(f"\n--- Model: {mcmc_name} (MCMC) ---", flush=True)
+        pkl_path, t_used = resolve_ensemble_pickle(
+            mcmc_name, args.ensemble_dir, args.temperature,
+            calibration_metrics_dir=args.calibration_metrics_dir,
+            calibration_target=args.calibration_target,
+        )
+        print(f"  Ensemble pickle: {pkl_path}  (T={t_used:g})", flush=True)
+        ens_dict = load_ensemble_pickle(pkl_path)
+        ensemble = np.asarray(ens_dict["ensemble"]["energy"], dtype=float)
+        ensemble_shuffled = _shuffle_ensemble(ensemble, args.seed)
+        calc_obj, set_params_fn, load_name = build_uq_calculator(
+            mcmc_name, extra_kw=cli_hyperparams or None,
+        )
+        print(f"  Calculator: {load_name}", flush=True)
+        mcmc_energy, mcmc_n = evaluate_ensemble_energies(
+            calc_obj, ensemble_shuffled, args.n_samples, list(result_frames),
+            set_params_fn=set_params_fn,
+        )
+        print(f"  {mcmc_n} successful MCMC ensemble member(s)", flush=True)
+        if hasattr(calc_obj, "close"):
+            calc_obj.close()
+        if mcmc_n == 0:
+            p.error("No successful MCMC ensemble members for compare-cv-mcmc.")
+
+        for stacking, geom in stack_geoms.items():
+            cv_const = collect_per_sample_constants(geom, cv_energy, cv_n)
+            mcmc_const = collect_per_sample_constants(geom, mcmc_energy, mcmc_n)
+            if not cv_const or not mcmc_const:
+                print(f"  {stacking}: incomplete mode set — skipping")
+                continue
+
+            print_model_elastic_constants(
+                DEFAULT_CV_MODEL_NAME, stacking,
+                dft_constants.get(stacking, {}), mean_std_constants(cv_const),
+            )
+            print_model_elastic_constants(
+                mcmc_name, stacking,
+                dft_constants.get(stacking, {}), mean_std_constants(mcmc_const),
+            )
+
+            # Separate figures
+            plot_stack_elastic_moduli(
+                DEFAULT_CV_MODEL_NAME, stacking, geom, cv_energy,
+                dft_energies_by_frame=dft_energies_by_frame,
+                figures_dir=figures_dir, dpi=args.dpi, color=CV_COLOR,
+            )
+            plot_elastic_constants_histograms(
+                DEFAULT_CV_MODEL_NAME, stacking, cv_const,
+                dft_constants=dft_constants.get(stacking, {}),
+                figures_dir=figures_dir, dpi=args.dpi, color=CV_COLOR,
+            )
+            plot_stack_elastic_moduli(
+                mcmc_name, stacking, geom, mcmc_energy,
+                dft_energies_by_frame=dft_energies_by_frame,
+                figures_dir=figures_dir, dpi=args.dpi, color=POD_COLOR,
+            )
+            plot_elastic_constants_histograms(
+                mcmc_name, stacking, mcmc_const,
+                dft_constants=dft_constants.get(stacking, {}),
+                figures_dir=figures_dir, dpi=args.dpi, color=POD_COLOR,
+            )
+
+            # Overlay figures (stem includes MCMC model so index_* runs don't collide)
+            mcmc_tag = mcmc_name
+            if "POD_index_" in mcmc_name:
+                mcmc_tag = "POD_" + mcmc_name.split("POD_index_", 1)[1].split("_", 1)[0]
+            elif len(mcmc_tag) > 40:
+                mcmc_tag = mcmc_tag[:40]
+            compare_stem = f"CV_{mcmc_tag}"
+            plot_stack_elastic_moduli_compare(
+                stacking, geom,
+                [
+                    ("CV", cv_energy, CV_COLOR),
+                    ("MCMC", mcmc_energy, POD_COLOR),
+                ],
+                dft_energies_by_frame=dft_energies_by_frame,
+                figures_dir=figures_dir, dpi=args.dpi,
+                out_stem=compare_stem,
+            )
+            plot_elastic_constants_histograms_compare(
+                stacking,
+                [
+                    ("CV", cv_const, CV_COLOR),
+                    ("MCMC", mcmc_const, POD_COLOR),
+                ],
+                dft_constants=dft_constants.get(stacking, {}),
+                figures_dir=figures_dir, dpi=args.dpi,
+                out_stem=compare_stem,
+            )
+
     if models:
         print(f"\nModels: {models}", flush=True)
 
     for model_name in models:
+        use_cv = bool(args.cv_ensemble) or ("CV_within_SE" in model_name)
+        curve_color = CV_COLOR if use_cv else POD_COLOR
+
+        if use_cv:
+            print(f"\n--- Model: {model_name} (CV within-SE) ---", flush=True)
+            energy_ensemble, _used = evaluate_cv_ensemble_total_energies(
+                list(result_frames),
+                cv_dir=Path(args.cv_dir),
+                cv_summary=Path(args.cv_summary),
+                lammps_exec=Path(args.lammps_exec),
+            )
+            n_ok = int(energy_ensemble.shape[1])
+            print(f"  {n_ok} successful CV ensemble member(s)", flush=True)
+            bilayer_energy = energy_ensemble
+            for stacking, geom in stack_geoms.items():
+                per_sample_constants = collect_per_sample_constants(
+                    geom, bilayer_energy, n_ok,
+                )
+                if not per_sample_constants:
+                    print(f"  {stacking}: incomplete mode set — skipping model constants")
+                    continue
+                model_mean_std = mean_std_constants(per_sample_constants)
+                print_model_elastic_constants(
+                    model_name, stacking, dft_constants.get(stacking, {}), model_mean_std,
+                )
+                print_elastic_constant_68_coverage(
+                    model_name,
+                    stacking,
+                    per_sample_constants,
+                    dft_constants.get(stacking, {}),
+                )
+                plot_stack_elastic_moduli(
+                    model_name, stacking, geom,
+                    bilayer_energy,
+                    dft_energies_by_frame=dft_energies_by_frame,
+                    figures_dir=figures_dir, dpi=args.dpi,
+                    color=curve_color,
+                )
+                plot_elastic_constants_histograms(
+                    model_name, stacking, per_sample_constants,
+                    dft_constants=dft_constants.get(stacking, {}),
+                    figures_dir=figures_dir, dpi=args.dpi,
+                    color=curve_color,
+                )
+            continue
+
         if not is_uq_energy_model(model_name):
             print(f"  skip {model_name!r}: unsupported UQ model", file=sys.stderr)
             continue
@@ -1737,17 +2252,25 @@ def main() -> None:
             print_model_elastic_constants(
                 model_name, stacking, dft_constants.get(stacking, {}), model_mean_std,
             )
+            print_elastic_constant_68_coverage(
+                model_name,
+                stacking,
+                per_sample_constants,
+                dft_constants.get(stacking, {}),
+            )
 
             plot_stack_elastic_moduli(
                 model_name, stacking, geom,
                 bilayer_energy,
                 dft_energies_by_frame=dft_energies_by_frame,
                 figures_dir=figures_dir, dpi=args.dpi,
+                color=curve_color,
             )
             plot_elastic_constants_histograms(
                 model_name, stacking, per_sample_constants,
                 dft_constants=dft_constants.get(stacking, {}),
                 figures_dir=figures_dir, dpi=args.dpi,
+                color=curve_color,
             )
 
         if graphite_geom is not None and graphite_energy is not None:
@@ -1764,11 +2287,13 @@ def main() -> None:
                     graphite_energy,
                     dft_energies_by_frame=None,
                     figures_dir=figures_dir, dpi=args.dpi,
+                    color=curve_color,
                 )
                 plot_elastic_constants_histograms(
                     model_name, GRAPHITE_STACKING, per_sample_graphite,
                     experimental_gpa_ranges=GRAPHITE_EXPERIMENTAL_GPA,
                     figures_dir=figures_dir, dpi=args.dpi,
+                    color=curve_color,
                 )
             else:
                 print(

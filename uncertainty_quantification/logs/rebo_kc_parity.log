@@ -1,0 +1,9 @@
+
+=== Fitting REBO+Kolmogorov_Crespi (supercells=1) ===
+  train MAE:  0.1593 eV  (0.02051 eV/atom)
+  train RMSE: 0.5 eV  (0.1119 eV/atom)
+  wrote figures/REBO+Kolmogorov_Crespi_energy_parity.png
+  fitted: n_params=16
+  energy best-fit MAE = 0.159337
+
+All requested models fitted.

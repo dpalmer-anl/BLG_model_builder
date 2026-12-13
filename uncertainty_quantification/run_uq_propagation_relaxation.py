@@ -1181,7 +1181,9 @@ def relax_tblg_sample(
                 _write_success_trajectory(traj_path, initial, atoms)
             return atoms
 
-        raise ValueError(f"Unknown relax_backend {relax_backend!r}; use 'lammps' or 'ase'.")
+        raise ValueError(
+            f"Unknown relax_backend {relax_backend!r}; use 'lammps' or 'ase'."
+        )
     except Exception as exc:
         failed_atoms = None
         try:

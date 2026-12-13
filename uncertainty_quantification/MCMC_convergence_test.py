@@ -1294,7 +1294,7 @@ def main() -> None:
         walker_mults = [2, 4]
         n_ref = min(200, int(args.n_ref))
         burnin = min(50, int(args.burnin))
-    else:
+        else:
         M_list = list(args.M) if args.M is not None else list(DEFAULT_M)
         W_list = list(args.W) if args.W is not None else list(DEFAULT_W)
         walker_mults = (
@@ -1316,12 +1316,12 @@ def main() -> None:
         )
 
     checkpoints = checkpoint_grid(n_ref, int(args.n_checkpoints))
-    print(
+            print(
         f"Study: M={M_list} W={W_list} walker_mult={walker_mults} "
         f"burnin={burnin} N_ref={n_ref} checkpoints={len(checkpoints)} "
         f"tol={args.tol:g}",
-        flush=True,
-    )
+                flush=True,
+            )
 
     # Spawn method required when workers rebuild LAMMPS / large state.
     try:
@@ -1355,14 +1355,14 @@ def main() -> None:
                 records.append(rec)
                 run_id += 1
 
-    meta = {
+        meta = {
         "M": M_list,
         "W": W_list,
         "walker_mult": walker_mults,
         "n_ref": n_ref,
         "burnin": burnin,
         "tol": float(args.tol),
-        "beta": float(args.beta),
+            "beta": float(args.beta),
         "max_hop_eval": int(args.max_hop_eval),
         "model": MODEL_BASE,
     }

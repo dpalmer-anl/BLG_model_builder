@@ -503,40 +503,65 @@ def _relax_structure_ase(
 #  Install: build LAMMPS with ``make install-python``  (or cmake equivalent).
 # ═════════════════════════════════════════════════════════════════════════════
 
-from blg_model_builder.lammps_interface import (  # noqa: E402
-    LammpsCalculatorBase,
-    TersoffLammpsCalculator,
-    KolmogorovCrespiLammpsCalculator,
-    DRIPLammpsCalculator,
-    TersoffKCLammpsCalculator,
-    ReboKCLammpsCalculator,
-    TersoffDRIPLammpsCalculator,
-    PODLammpsCalculator,
-    PODD3LammpsCalculator,
-    PODExtepILPLammpsCalculator,
-    PODLJContinuumSubstrateLammpsCalculator,
-    TETB_PODLammpsCalculator,
-    _write_tersoff_file,
-    _write_kc_file,
-    _write_drip_file,
-    _write_pod_param_file,
-    _write_pod_coeff_file,
-)
+# Re-export LAMMPS calculators lazily.  A hard import here races with
+# ``lammps_interface`` importing geometry helpers from this module (circular
+# import); Python 3.14 raises, while older versions sometimes papered over it.
+_LAMMPS_EXPORT_NAMES = {
+    "LammpsCalculatorBase",
+    "TersoffLammpsCalculator",
+    "KolmogorovCrespiLammpsCalculator",
+    "DRIPLammpsCalculator",
+    "TersoffKCLammpsCalculator",
+    "ReboKCLammpsCalculator",
+    "TersoffDRIPLammpsCalculator",
+    "PODLammpsCalculator",
+    "PODD3LammpsCalculator",
+    "PODExtepILPLammpsCalculator",
+    "PODLJContinuumSubstrateLammpsCalculator",
+    "TETB_PODLammpsCalculator",
+    "_write_tersoff_file",
+    "_write_kc_file",
+    "_write_drip_file",
+    "_write_pod_param_file",
+    "_write_pod_coeff_file",
+    # Backward-compatible aliases
+    "TersoffASECalculator",
+    "KolmogorovCrespiASECalculator",
+    "DRIPASECalculator",
+    "TersoffKolmogorovCrespiASECalculator",
+    "ReboKolmogorovCrespiASECalculator",
+    "TersoffDRIPASECalculator",
+    "PODASECalculator",
+    "TETB_PODASECalculator",
+    "PODExtepILPASECalculator",
+    "PODLJContinuumSubstrateASECalculator",
+}
 
-# Backward-compatible aliases — existing call-sites (get_MCMC_inputs.py,
-# model_fit.py, tests) continue to work without modification.
-TersoffASECalculator                 = TersoffLammpsCalculator
-KolmogorovCrespiASECalculator        = KolmogorovCrespiLammpsCalculator
-DRIPASECalculator                    = DRIPLammpsCalculator
-TersoffKolmogorovCrespiASECalculator = TersoffKCLammpsCalculator
-ReboKolmogorovCrespiASECalculator    = ReboKCLammpsCalculator
-TersoffDRIPASECalculator             = TersoffDRIPLammpsCalculator
-PODASECalculator                     = PODLammpsCalculator
-TETB_PODASECalculator                = TETB_PODLammpsCalculator
-PODExtepILPASECalculator             = PODExtepILPLammpsCalculator
-PODLJContinuumSubstrateASECalculator = PODLJContinuumSubstrateLammpsCalculator
+_ALIAS_MAP = {
+    "TersoffASECalculator": "TersoffLammpsCalculator",
+    "KolmogorovCrespiASECalculator": "KolmogorovCrespiLammpsCalculator",
+    "DRIPASECalculator": "DRIPLammpsCalculator",
+    "TersoffKolmogorovCrespiASECalculator": "TersoffKCLammpsCalculator",
+    "ReboKolmogorovCrespiASECalculator": "ReboKCLammpsCalculator",
+    "TersoffDRIPASECalculator": "TersoffDRIPLammpsCalculator",
+    "PODASECalculator": "PODLammpsCalculator",
+    "TETB_PODASECalculator": "TETB_PODLammpsCalculator",
+    "PODExtepILPASECalculator": "PODExtepILPLammpsCalculator",
+    "PODLJContinuumSubstrateASECalculator": "PODLJContinuumSubstrateLammpsCalculator",
+}
 
 _LAMMPS_PY_INTERFACE_AVAILABLE = True  # always True; _ext path has been removed
+
+
+def __getattr__(name: str):
+    if name not in _LAMMPS_EXPORT_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from blg_model_builder import lammps_interface as _li  # noqa: PLC0415
+
+    src = _ALIAS_MAP.get(name, name)
+    val = getattr(_li, src)
+    globals()[name] = val
+    return val
 
 
 # ═════════════════════════════════════════════════════════════════════════════
