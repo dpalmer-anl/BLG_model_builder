@@ -1,0 +1,21 @@
+name: blg_uq
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.9
+  - numpy
+  - scipy
+  - pandas
+  - h5py
+  - ase
+  - emcee
+  - matplotlib
+  - scikit-learn
+  - tqdm
+  - pytest
+  - pip
+  - pip:
+      - flatgraphene
+      - -e .
+# The LAMMPS Python module and executable (with the ML-POD package) are built
+# separately -- see README.md.  mpi4py / schwimmbad are optional (``pip install -e ".[mpi]"``).

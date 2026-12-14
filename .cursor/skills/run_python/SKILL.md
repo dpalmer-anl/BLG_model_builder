@@ -120,10 +120,10 @@ conda run -n blg_uq pip install -e .
 
 ## Examples
 
-**Smoke test (from `uncertainty_quantification/`):**
+**LAMMPS-backed test (needs `LAMMPS_EXEC` and `LD_LIBRARY_PATH`, see README):**
 
 ```bash
-conda run -n blg_uq python smoke_test_models.py
+conda run -n blg_uq pytest -m slow
 ```
 
 **pytest (from repo root, after `pip install -e .`):**
@@ -135,8 +135,7 @@ conda run -n blg_uq pytest -v tests/
 **MCMC:**
 
 ```bash
-cd uncertainty_quantification
-conda run -n blg_uq python run_MCMC.py -m ACSF_hoppings -M 10 -W 6 -B 0.01
+conda run -n blg_uq python uncertainty_quantification/sample/run_mcmc.py -m ACSF_hoppings_sk -M 10 -W 6 -B 0.01
 ```
 
 ## Additional resources

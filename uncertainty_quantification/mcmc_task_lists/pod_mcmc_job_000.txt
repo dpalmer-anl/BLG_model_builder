@@ -1,3 +1,0 @@
-python run_MCMC.py -m POD_energy --POD-index 0 -B 0.01
-python run_MCMC.py -m POD_energy --POD-index 0 -B 0.1
-python run_MCMC.py -m POD_energy --POD-index 1 -B 0.01

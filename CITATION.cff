@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "BLG_model_builder"
+type: software
+license: MIT
+repository-code: "https://github.com/dpalmer-anl/BLG_model_builder"
+authors:
+  - family-names: "Palmer"
+    given-names: "Daniel"
+# TODO: add the paper reference (preferred-citation) and DOI once published.

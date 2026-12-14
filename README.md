@@ -1,153 +1,122 @@
 # BLG_model_builder
 
-Utilities for bilayer-graphene interatomic models, tight-binding hoppings,
-descriptor construction, data loading, and Bayesian uncertainty quantification.
-Interatomic potentials are evaluated through the **LAMMPS Python module**
-(`from lammps import lammps`).
+Data-driven models of bilayer graphene (BLG) and twisted bilayer graphene
+(TBLG) with Bayesian uncertainty quantification (UQ).  Machine-learned model families are
+fitted to DFT/QMC data (plus the classical LAMMPS baselines below):
 
-Install as an editable package:
+| Model | Predicts | Implementation |
+|-------|----------|----------------|
+| `POD_energy` | interlayer energy / forces (proper-orthogonal-decomposition potential) | LAMMPS `ML-POD` through the LAMMPS Python module (`PODLammpsCalculator`) |
+| `ACSF_hoppings_sk` | tight-binding hoppings (atom-centred symmetry functions with Slater-Koster angular dependence) | pure NumPy (`ACSFHoppingSKModel`) |
+| `MK` | tight-binding hoppings, Moon-Koshino two-centre model (3 parameters; bond-vector descriptors) | pure NumPy (`MKHoppingModel`) |
+| `LETB`, `LETB_interlayer`, `LETB_intralayer_NN_val_<1\|2\|3>` | tight-binding hoppings, local-environment TB of Fang & Kaxiras: combined (20 parameters), interlayer only (10) and the 1st / 2nd / 3rd-neighbour intralayer shells (2 / 4 / 4) | pure NumPy (`LETBHoppingModel`, `LETBInterlayerModel`, `LETBIntralayerModel`) |
+| `Tersoff`, `Kolmogorov_Crespi`, `DRIP`, `Tersoff+Kolmogorov_Crespi`, `Tersoff+DRIP`, `REBO+Kolmogorov_Crespi`, `REBO+DRIP` | classical intra-/interlayer potentials with refitted parameters | LAMMPS pair styles `tersoff`, `kolmogorov/crespi/full`, `drip`, `rebo` (`src/models/lammps_calculators.py`) |
+| any of the above `+LJ_continuum` (`POD+LJ_continuum`, `REBO+Kolmogorov_Crespi+LJ_continuum`, `REBO+DRIP+LJ_continuum`, ...) | same ensemble, evaluated on a fixed continuum 9-3 Lennard-Jones hBN substrate (relaxation / elasticity propagation) | `src/models/lj_continuum.py` |
+
+Parameter uncertainty is sampled by **MCMC** (emcee), **subsampling** (refits
+on random subsets of the training data) or assessed by grouped
+**cross-validation**, then propagated to relaxed TBLG structures, band
+structures and elastic constants.
+
+## Installation
 
 ```bash
-pip install -e .
+conda env create -f environment.yml      # creates the `blg_uq` env and installs this package
+conda activate blg_uq
+pytest                                   # fast tests, no LAMMPS needed
 ```
 
-Import as `blg_model_builder` (maps to the `src/` directory).
+or `pip install -e .` into an existing environment (`pip install -e ".[mpi]"`
+adds `mpi4py` / `schwimmbad` for `--mpi` sampling).
 
----
+### LAMMPS (required for `POD_energy` and the classical potentials)
+
+Build LAMMPS with the Python module and the packages `ML-POD`, `MOLECULE`, `MANYBODY`,
+`INTERLAYER` (KC, DRIP) and `EXTRA-PAIR` (CMake: `-DPKG_ML-POD=yes -DPKG_MOLECULE=yes -DPKG_MANYBODY=yes
+-DPKG_INTERLAYER=yes -DPKG_EXTRA-PAIR=yes -DBUILD_SHARED_LIBS=yes`, then
+`make install-python`).  The fit step also calls the LAMMPS executable; point
+to it with `export LAMMPS_EXEC=/path/to/lmp` (default: `lmp` on `PATH`) and
+make sure `liblammps.so` is on `LD_LIBRARY_PATH`.  Check with
+`pytest -m slow`.
 
 ## Repository layout
 
-| Path | Purpose |
-|------|---------|
-| `src/` | Installable package `blg_model_builder` (potentials, TB models, UQ machinery) |
-| `uncertainty_quantification/` | CLI entry points (`submit_uq.py`, `run_uq_propagation_*.py`, `run_MCMC.py`) |
-| `uncertainty_quantification/visualizations/` | Plotting scripts |
-| `uncertainty_quantification/pod_hyperparam_search/` | POD hyperparameter search tools and results |
-| `data/` | Training / test structures and hopping HDF5 |
+| Path | Contents |
+|------|----------|
+| `src/` | Installable library `blg_model_builder` (see below) |
+| `uncertainty_quantification/` | Command-line scripts, thin wrappers around the library -- see [its README](uncertainty_quantification/README.md) |
+| `data/` | DFT / QMC training data, hopping HDF5 files, experimental data, and the shipped POD hyperparameter-search results |
 | `tests/` | pytest suite |
-| `docs/add_blg_model.md` | Checklist for adding new models |
+| `docs/add_blg_model.md` | How to add a model |
+| `results/` | Created on first use (git-ignored): all generated output, see `BLG_RESULTS_DIR` below |
 
----
+Library subpackages:
 
-## Models implemented
+| Subpackage | Role |
+|------------|------|
+| `models` | LAMMPS calculators, ACSF / MK / LETB descriptors and hopping models, model registry |
+| `data` | Training-data loading, train/test split, strained-bilayer data, geometry builders |
+| `fitting` | Best-fit parameters (`get_model_inputs`), POD hyperparameter search |
+| `sampling` | MCMC, subsampling, cross-validation |
+| `analysis` | Calibration metrics, model selection, ensemble I/O, propagation of ensembles to relaxation / bands / elasticity |
+| `cli` | Shared command-line helpers (generic hyperparameter flags, model names) |
 
-### Energy / force (LAMMPS calculators)
+## Workflow
 
-| Model | Class |
-|-------|-------|
-| Tersoff (intralayer) | `TersoffLammpsCalculator` |
-| Kolmogorov–Crespi full | `KolmogorovCrespiLammpsCalculator` |
-| DRIP | `DRIPLammpsCalculator` |
-| Tersoff + KC | `TersoffKCLammpsCalculator` |
-| Tersoff + DRIP | `TersoffDRIPLammpsCalculator` |
-| POD energy | `PODLammpsCalculator` |
-| TETB + POD (hybrid) | `TETB_PODLammpsCalculator` |
-| Allegro (Python) | `AllegroCalculator` |
-
-Allegro uses the [NequIP/Allegro](https://github.com/mir-group/allegro) Python stack
-(checkpoint load + flat `get_parameters` / `set_parameters`). Install with
-`pip install -e ".[allegro]"` or `pip install nequip-allegro`. Train via
-`uncertainty_quantification/initial_allegro_tests/fit_allegro.py`.
-
-Backward-compatible `*ASECalculator` aliases are re-exported from `blg_model_builder.potentials`.
-
-### Tight-binding hopping models
-
-All hopping models use class-based `TBModelBase` implementations in `blg_model_builder.tb_models`:
-
-| Model | Class |
-|-------|-------|
-| Moon–Koshino | `MKHoppingModel` |
-| ACSF linear | `ACSFHoppingModel` |
-| ACSF + SK descriptors | `ACSFHoppingSKModel` |
-| LETB interlayer | `LETBInterlayerModel` |
-| LETB intralayer (NN/NNN/NNNN) | `LETBIntralayerModel` |
-
-Model metadata and hyperparameter schemas are registered in `blg_model_builder.model_registry`.
-
----
-
-## UQ workflow
-
-> **CLI hyperparameters:** every command below accepts generic model
-> hyperparameter flags — `--KEY VALUE`, `--set KEY=VALUE`, or
-> `--hyperparams KEY=VALUE ...` — forwarded to `get_MCMC_inputs` /
-> `load_data_for_model`. E.g. `--two_body_radial 2` (POD), `--acsf_r_cut 7.0`
-> (ACSF), `--allegro_bound_scale 50` (Allegro). See
-> [`docs/add_blg_model.md`](docs/add_blg_model.md#cli-hyperparameter-specification-required-for-every-model).
-
-### 0. Fit and cache best-fit parameters (no sampling)
+Scripts are run from any directory; all output (`best_fit_params/`,
+`ensembles/`, `calibration_metrics/`, `trajectories/`, `bands/`, `figures/`)
+is written to `$BLG_RESULTS_DIR` (default `<repo>/results`).
 
 ```bash
 cd uncertainty_quantification
-python fit_model.py --models POD_energy --two_body_radial 2 --three_body_angular 4
-python fit_model.py --models ACSF_hoppings -M 10 -W 6 --acsf_r_cut 7.0
+
+# 1. Fit: best-fit parameters, cached for the later steps
+python fit/fit_model.py --models ACSF_hoppings_sk -M 10 -W 6
+python fit/fit_model.py --models POD_energy --POD-index 15
+python fit/fit_model.py --models MK LETB_interlayer LETB_intralayer_NN_val_2 LETB   # Moon-Koshino / LETB hoppings
+
+# 2. Sample: MCMC, subsampling or cross-validation ensembles
+python sample/run_mcmc.py -m ACSF_hoppings_sk -M 10 -W 6 -B 0.1 --parallel
+python sample/run_subsample.py -m ACSF_hoppings_sk -M 10 -W 6 --p-values 0.2 0.5 0.8
+python sample/run_cv.py --family acsf
+python sample/run_mcmc.py -m LETB_intralayer --nn-val 2 -B 0.1    # MK, LETB, LETB_interlayer, ...
+python sample/run_cv.py --family tb
+
+# 3. Analyse: calibration, model selection, propagation, figures
+python analysis/model_assessment/plot_calibration_metrics.py --calculate --auto-discover \
+    --models 'ACSF_hoppings_sk_M_10_W_6'
+python analysis/model_assessment/plot_model_selection_criteria.py
+python analysis/propagation/run_uq_propagation_relaxation.py --models 'POD_energy_POD_index_15*' --twist-angle 9.43
+python analysis/propagation/run_uq_propagation_bands.py --models 'POD_energy_POD_index_15*' --twist-angle 9.43
+python analysis/propagation/run_uq_propagation_bands.py --models 'POD_energy_POD_index_15*' --tb-model LETB --twist-angle 9.43
 ```
 
-### 1. Generate MCMC ensemble
+`--POD-index N` selects row *N* of the shipped
+`data/pod_hyperparam_search/pod_hyperparam_search.csv` (regenerate it with
+`fit/pod_hyperparameter_search.py`).  Every script also accepts generic model
+hyperparameters, e.g. `--two_body_radial 2` or `--acsf_r_cut 7.0`
+(`--set KEY=VALUE` and `--hyperparams KEY=VALUE ...` work too).
+
+MCMC temperature is `T = B * T0` with `T0 = C0 / n_params` (`C0` is the cost of
+the best fit), so `-B 1` is the Bayesian-posterior reference temperature.
+
+### Running on a cluster
+
+`hpc/submit_uq.py` writes and submits a SLURM/PBS job for any command or a list
+of commands (one per line, executed round-robin by `hpc/run_mcmc_task_runner.py`):
 
 ```bash
-cd uncertainty_quantification
-python run_MCMC.py -m ACSF_hoppings -M 10 -W 6 -B 0.01
-python run_MCMC.py -m POD_energy --POD-index 9 -B 0.001 --set regularization=1e-10
-python run_MCMC.py -m Allegro_energy -B 0.001
-python run_MCMC.py -m Allegro_energy --allegro-checkpoint initial_allegro_tests/allegro_blg_output/best-v2.ckpt
+python hpc/submit_uq.py --site delta --job-name mcmc --ntasks 16 --walltime 12:00:00 \
+    --account X -- python sample/run_mcmc.py -m POD_energy --POD-index 15 --parallel
 ```
 
-### 2. Generate subsample ensemble
+## Testing
 
 ```bash
-python run_SubSamp.py -m ACSF_hoppings_M_10_W_6 -p 0.5 -n 30
+pytest              # data loading, fit, MCMC, subsampling, CV groups, calibration, BIC/AIC
+pytest -m slow      # also the LAMMPS-backed POD fit / evaluation
 ```
 
-### 3. Propagate uncertainty
+## Citation
 
-```bash
-python run_uq_propagation_relaxation.py --models POD_energy_POD_index_9_*
-python run_uq_propagation_relaxation.py --models 'Allegro_energy_ckpt_*' --relax-backend ase
-python run_uq_propagation_elasticity.py --models Tersoff+DRIP --n-samples 10
-python run_uq_propagation_bands.py --models POD_energy_* --tb-model acsf_hoppings_M_10_W_6
-```
-
-### 4. HPC submission
-
-`submit_uq.py` chains relaxation and band jobs (uses `run_MCMC.py` for MCMC).
-
----
-
-## Adding a new model
-
-See [docs/add_blg_model.md](docs/add_blg_model.md) for the full checklist (class → registry → DataLoader → model_fit → get_MCMC_inputs → ensembles → propagation).
-
-Quick smoke test after adding a model:
-
-```bash
-cd uncertainty_quantification
-python smoke_test_models.py
-```
-
----
-
-## LAMMPS build requirements
-
-- `PKG_INTERLAYER` — KC full, DRIP
-- `PKG_ML-POD` — POD potentials
-- `PKG_MOLECULE` — layer tags for interlayer models
-- `EXTRA-PAIR` for D3 correction
-
----
-
-## Package modules (selected)
-
-| Module | Role |
-|--------|------|
-| `blg_model_builder.lammps_interface` | LAMMPS calculator classes |
-| `blg_model_builder.tb_models` | TB hopping model classes |
-| `blg_model_builder.tb_descriptors` | ACSF / LETB descriptors |
-| `blg_model_builder.DataLoader` | Training data loading |
-| `blg_model_builder.get_MCMC_inputs` | MCMC data + best-fit setup |
-| `blg_model_builder.model_fit` | Fitting routines |
-| `blg_model_builder.EMCEE_generate_ensemble` | MCMC ensemble generation |
-| `blg_model_builder.SubSamp_generate_ensemble` | Bootstrap ensembles |
-| `blg_model_builder.ensemble_io` | Ensemble pickle I/O utilities |
-| `blg_model_builder.model_registry` | Model registration and hyperparameter schema |
+See [`CITATION.cff`](CITATION.cff).  Released under the [MIT license](LICENSE).
